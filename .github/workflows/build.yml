@@ -1,0 +1,39 @@
+# Builds both exes for x64 and x86 on every push and pull request to v2.
+# The exes are attached to the run (Actions tab > run > Artifacts).
+name: Build
+
+on:
+  push:
+    branches: [v2]
+  pull_request:
+    branches: [v2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (MSVC, x64 + x86, release)
+        shell: cmd
+        run: call build.cmd all release msvc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClearMemory-x64
+          path: |
+            dist/x64/ClearMemory.exe
+            dist/x64/ClearMemoryCLI.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClearMemory-x86
+          path: |
+            dist/x86/ClearMemory.exe
+            dist/x86/ClearMemoryCLI.exe
+          if-no-files-found: error
