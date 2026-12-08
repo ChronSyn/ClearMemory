@@ -18,7 +18,6 @@ Targets Windows 7 to Windows 11, x64 and x86.
 - One of:
   - **Visual Studio 2019/2022 or Build Tools** with the "Desktop development with C++" workload (includes the MSVC compiler and Windows SDK). Recommended.
   - **llvm-mingw**, the *msvcrt* build (the *ucrt* build won't run on Windows 7 without an update).
-- Only if you change the design files and need to regenerate `src\ui\icons_gen.h`, `src\ui\theme_gen.h` or `res\app.ico`: Node.js (for `tools\gen_headers.js`) and Python with Playwright (for `tools\make_ico.py`). Normal builds don't need these.
 
 
 ### To run
@@ -58,6 +57,13 @@ The script finds a compiler automatically:
 - **Visual Studio 2019/2022 or Build Tools** with the "Desktop development with C++" workload (preferred). Install Build Tools with:
   `winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`
 - **llvm-mingw** (use the *msvcrt* build so the exe runs on Windows 7). Put its `bin` folder on `PATH`, or extract it to `tools\llvm-mingw`.
+
+## Releases (GitHub Actions)
+
+- **Build** (`.github/workflows/build.yml`): every push and pull request to `v2` builds both exes for x64 and x86. Download them from the run's *Artifacts* on the Actions tab.
+- **Release** (`.github/workflows/release.yml`): to publish a new version, change the version in `src/version.h` and push to `v2`. The workflow builds everything, tags the commit (for example `v2.0.1`), and creates a GitHub release with `ClearMemory-<version>-x64.zip` and `-x86.zip`. Each zip holds both exes and this README. A version that already has a tag is skipped, so you can't publish the same version twice.
+
+In `src/version.h`, keep the three numbers and the string in step (e.g. `2`, `0`, `1` and `"2.0.1"`). The release fails with a clear message if they don't match. The version also appears in the exes' file properties and in the app's About section.
 
 ## Using it
 
@@ -126,10 +132,11 @@ Other options: `--exclude game.exe,obs64.exe`, `--force` (ignore exclusions), `-
 src\            engine: clearing, stats, settings, startup, tray, triggers
 src\ui\         Direct2D window, views and widgets
 src\cli\        ClearMemoryCLI.exe (uses the shared engine files in src\)
-src\ui\icons_gen.h, theme_gen.h   generated from design\ (node tools\gen_headers.js)
+src\version.h   the version number (bump it to release)
+.github\        build and release workflows
+src\ui\icons_gen.h, theme_gen.h
 res\            icon, manifest, version info
-design\         UI design handoff (open design\index.html)
-tools\          header and icon generators (only needed if the design changes)
+tools\          
 ```
 
 ## Notes

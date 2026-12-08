@@ -22,10 +22,11 @@
 
 #include <windows.h>
 #include <stdint.h>
+#include "version.h"
 
 #define APP_NAME        L"Clear Memory"
 #define APP_PUBLISHER   L"ChronSyn"
-#define APP_VERSION_STR L"1.0.0"
+#define APP_VERSION_STR L"" APP_VER_STRING
 #define APP_AUMID       L"ChronSyn.ClearMemory"
 #define APP_CORE_CLASS  L"ClearMemory2026.Core"
 #define APP_UI_CLASS    L"ClearMemory2026.Window"

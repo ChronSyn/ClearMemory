@@ -89,12 +89,12 @@ if /i "%CONFIG%"=="debug" (set "LFLAGS=%LFLAGS% /DEBUG") else (set "LFLAGS=%LFLA
 set "LIBS=d2d1.lib dwrite.lib dwmapi.lib comctl32.lib comdlg32.lib shell32.lib ole32.lib uuid.lib user32.lib gdi32.lib advapi32.lib"
 echo.
 echo === MSVC %ARCH% %CONFIG% ===
-rc /nologo /I res /fo "%OBJ%\app.res" res\app.rc || exit /b 1
+rc /nologo /I res /I src /fo "%OBJ%\app.res" res\app.rc || exit /b 1
 cl %CFLAGS% /Fo"%OBJ%\\" /Fd"%OBJ%\\" src\*.cpp src\ui\*.cpp /link %LFLAGS% /OUT:"dist\%ARCH%\ClearMemory.exe" "%OBJ%\app.res" %LIBS% || exit /b 1
 echo --- ClearMemoryCLI
 if not exist "%OBJ%\cli" mkdir "%OBJ%\cli"
 set "CLFLAGS=%LFLAGS:/SUBSYSTEM:WINDOWS=/SUBSYSTEM:CONSOLE%"
-rc /nologo /I res /fo "%OBJ%\cli\cli.res" res\cli.rc || exit /b 1
+rc /nologo /I res /I src /fo "%OBJ%\cli\cli.res" res\cli.rc || exit /b 1
 cl %CFLAGS% /Fo"%OBJ%\cli\\" /Fd"%OBJ%\cli\\" src\cli\*.cpp src\memory.cpp src\util.cpp src\settings.cpp src\system.cpp /link %CLFLAGS% /OUT:"dist\%ARCH%\ClearMemoryCLI.exe" "%OBJ%\cli\cli.res" shell32.lib ole32.lib user32.lib advapi32.lib || exit /b 1
 exit /b 0
 
@@ -123,10 +123,10 @@ set "FLAGS=-std=c++17 -municode -mwindows -static -fno-exceptions -fno-rtti -ffu
 if /i "%CONFIG%"=="debug" (set "FLAGS=%FLAGS% -O0 -g") else (set "FLAGS=%FLAGS% -Os -s -DNDEBUG")
 echo.
 echo === MinGW %ARCH% %CONFIG% (%CXX%) ===
-%RC% -I res res\app.rc -O coff -o "%OBJ%\app.res.o" || exit /b 1
+%RC% -I res -I src res\app.rc -O coff -o "%OBJ%\app.res.o" || exit /b 1
 %CXX% %FLAGS% src\*.cpp src\ui\*.cpp "%OBJ%\app.res.o" -o "dist\%ARCH%\ClearMemory.exe" -Wl,--gc-sections -ld2d1 -ldwrite -ldwmapi -lcomctl32 -lcomdlg32 -lshell32 -lole32 -luuid -luser32 -lgdi32 -ladvapi32 || exit /b 1
 echo --- ClearMemoryCLI
-%RC% -I res res\cli.rc -O coff -o "%OBJ%\cli.res.o" || exit /b 1
+%RC% -I res -I src res\cli.rc -O coff -o "%OBJ%\cli.res.o" || exit /b 1
 %CXX% %FLAGS:-mwindows=% src\cli\*.cpp src\memory.cpp src\util.cpp src\settings.cpp src\system.cpp "%OBJ%\cli.res.o" -o "dist\%ARCH%\ClearMemoryCLI.exe" -Wl,--gc-sections -lshell32 -lole32 -luser32 -ladvapi32 || exit /b 1
 exit /b 0
 
