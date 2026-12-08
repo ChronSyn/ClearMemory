@@ -7,8 +7,39 @@ A small Windows tray utility (ChronSyn) that frees memory by clearing:
 3. The priority 0 standby list
 4. The standby list
 
-Single portable `.exe`, no runtimes. Written in C++ with Win32 + Direct2D/DirectWrite.
-Targets Windows 7 to Windows 11, x64 and x86.
+Single portable `.exe` with no installer. Written in C++ with Win32 + Direct2D/DirectWrite, so no runtime needed (i.e. no need for dotnet or similar).
+
+Tested on Windows 11 x64, but targets Windows 7 to Windows 11, x64 and x86 and should work on them too.
+
+## What it clears
+
+The steps run in this order, because each one feeds the next.
+
+| Step | What it is | Effect of clearing it |
+|---|---|---|
+| **Working sets** | The physical memory each running process is currently using. | Pages are taken out of processes, not deleted: unchanged pages move to the standby list, changed pages to the modified list. "In use" drops. A process that needs a page again gets it back from those lists, or from disk if it has since been reused, so apps can respond more slowly while they do. |
+| **Modified page list** | Pages that were changed, are no longer in a process, and haven't been written to disk yet (page file or the file they belong to). | The pages are written to disk, then moved to the standby list. Causes disk writes; on its own this step doesn't free memory. |
+| **Priority 0 standby list** | The lowest of the standby list's eight priority levels (0–7). Windows reuses these pages first. | Only the lowest-priority cached data is dropped, so it has the smallest effect on performance of the standby steps. |
+| **Standby list** | Cached data (recently used files and pages) that no process is using. Windows serves reads from it instead of the disk and hands it out instantly when memory is needed. | All cached data is moved to the free list. Anything that was cached has to be read from disk again the next time it's needed, so apps and files can load more slowly until the cache refills. |
+
+Standby memory already counts as **Available**, so clearing it raises *Free* memory but not *Available*. Clearing working sets is what lowers *In use*; flushing the modified list lowers *Modified*.
+
+All four steps need administrator rights.
+
+## Screenshots
+
+What happens when **Clear now** is pressed:
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/before.png" width="380" alt="Before clearing"><br><b>1. Before:</b> 49% of memory in use</td>
+    <td align="center"><img src="docs/during.png" width="380" alt="During a clear"><br><b>2. During:</b> each step shows its progress</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/after.png" width="380" alt="After clearing"><br><b>3. After:</b> 15.1 GB freed, with the clear marked on the graph</td>
+    <td align="center"><img src="docs/after_details.png" width="380" alt="After clearing, with details open"><br><b>4. Details:</b> how much each step freed</td>
+  </tr>
+</table>
 
 ## Prerequisites
 

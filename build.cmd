@@ -11,6 +11,8 @@ rem            dist\<arch>\ClearMemoryCLI.exe  (command-line version)
 rem ---------------------------------------------------------------------------
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
+rem Remember this script's path now: "shift" below also shifts %0.
+set "SELF=%~f0"
 
 rem Internal re-entry: build one architecture in a clean environment.
 if /i "%~1"==":msvc"  goto :msvc_one
@@ -54,7 +56,7 @@ if /i "%TOOL%"=="msvc" if not defined VSDIR (
 echo Building Clear Memory [%CONFIG%] with %TOOL% for: %ARCHES%
 set "FAILED=0"
 for %%a in (%ARCHES%) do (
-    cmd /c ""%~f0" :%TOOL% %%a %CONFIG% "!VSDIR!""
+    cmd /c ""!SELF!" :%TOOL% %%a %CONFIG% "!VSDIR!""
     if errorlevel 1 set "FAILED=1"
 )
 echo.
