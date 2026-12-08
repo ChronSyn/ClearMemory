@@ -1,0 +1,91 @@
+# Publishes a release when the version in src/version.h changes on v2.
+#
+# 1. Reads APP_VER_STRING from src/version.h (e.g. 2.0.1).
+# 2. Stops if the tag v<version> already exists (already released).
+# 3. Builds x64 + x86, zips each with the README, tags the commit and
+#    creates the GitHub release with both zips attached.
+#
+# To release: bump the version in src/version.h and push to v2.
+# It can also be run by hand from the Actions tab (it still skips released versions).
+name: Release
+
+on:
+  push:
+    branches: [v2]
+    paths:
+      - src/version.h
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $h = Get-Content src/version.h -Raw
+          function Get-Def($name) {
+            $m = [regex]::Match($h, "#define\s+$name\s+(\S+)")
+            if (-not $m.Success) { throw "$name not found in src/version.h" }
+            return $m.Groups[1].Value.Trim('"')
+          }
+          $v = Get-Def 'APP_VER_STRING'
+          $n = "{0}.{1}.{2}" -f (Get-Def 'APP_VER_MAJOR'), (Get-Def 'APP_VER_MINOR'), (Get-Def 'APP_VER_PATCH')
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "APP_VER_STRING '$v' must look like 2.0.1" }
+          if ($v -ne $n) { throw "src/version.h is inconsistent: APP_VER_STRING is $v but the numbers say $n" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=v$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $v"
+
+      - name: Check whether it is already released
+        id: check
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $found = git ls-remote --tags origin "refs/tags/$tag"
+          if ($found) {
+            Write-Host "$tag already exists - nothing to release."
+            "skip=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "skip=false" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Build (MSVC, x64 + x86, release)
+        if: steps.check.outputs.skip == 'false'
+        shell: cmd
+        run: call build.cmd all release msvc
+
+      - name: Package
+        if: steps.check.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          New-Item -ItemType Directory -Force release | Out-Null
+          foreach ($arch in 'x64', 'x86') {
+            $files = "dist/$arch/ClearMemory.exe", "dist/$arch/ClearMemoryCLI.exe", "README.md"
+            Compress-Archive -Path $files -DestinationPath "release/ClearMemory-$v-$arch.zip" -Force
+          }
+          Get-ChildItem release
+
+      - name: Tag and publish release
+        if: steps.check.outputs.skip == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $v = "${{ steps.version.outputs.version }}"
+          gh release create $tag (Get-ChildItem release/*.zip).FullName `
+            --target "${{ github.sha }}" `
+            --title "Clear Memory $v" `
+            --generate-notes
