@@ -1,37 +1,138 @@
-﻿# ClearMemory
-[ALPHA] Clears memory working sets, modified page list, and standby lists every 15 minutes
+# Clear Memory
 
-#### The problem
+A small Windows tray utility (ChronSyn) that frees memory by clearing:
 
-Windows 10 is great at memory management, except when it's not. For example, in my main workstation, I run 64GB RAM. As such, Windows caches a lot of data, and after a few days of running, it's not uncommon for it to be using 50GB of RAM with very few programs running.
+1. Process working sets
+2. The modified page list
+3. The priority 0 standby list
+4. The standby list
 
-This becomes a problem as Windows will often start freezing momentarily.
+Single portable `.exe`, no runtimes. Written in C++ with Win32 + Direct2D/DirectWrite.
+Targets Windows 7 to Windows 11, x64 and x86.
 
-#### The solution
-An open source project that runs on any Windows PC with .net 3.5 or later that will attempt to clear the various memory cache lists every 15 minutes. You can also clear them manually using a button inside the application.
+## Prerequisites
 
-#### Usage
-This program runs as a desktop app and can be minimized to the notification area. The checkbox controls enabling and disabling the auto-clear functionality.
+### To build
 
-#### DISCLAIMER
+- A Windows PC.
+- One of:
+  - **Visual Studio 2019/2022 or Build Tools** with the "Desktop development with C++" workload (includes the MSVC compiler and Windows SDK). Recommended.
+  - **llvm-mingw**, the *msvcrt* build (the *ucrt* build won't run on Windows 7 without an update).
+- Only if you change the design files and need to regenerate `src\ui\icons_gen.h`, `src\ui\theme_gen.h` or `res\app.ico`: Node.js (for `tools\gen_headers.js`) and Python with Playwright (for `tools\make_ico.py`). Normal builds don't need these.
 
-The use of the software on this website is done at your own discretion and risk and with agreement that you will be solely responsible for any damage to your computer system or loss of data that results from such activities. You are solely responsible for adequate protection and backup of the data and equipment used in connection with any of the software linked to this website, and we will not be liable for any damages that you may suffer connection with downloading, installing, using, modifying or distributing such software. No advice or information, whether oral or written, obtained by you from us or from this website shall create any warranty for the software.
 
-Additionally, we make no warranty that:
+### To run
 
- - The software will meet your requirements.
- - The software will be uninterrupted, timely, secure or error-free.
- - The results from the use of the software will be effective, accurate or reliable.
- - The quality of the software will meet your expectations.
- 
- 
-The links to software and the related documentation made available on this website are subject to the following conditions:
+- Windows 7 SP1 or later (Windows 7, 8.1, 10, 11).
+- Nothing else to install: no .NET, no Visual C++ redistributable. Direct2D and DirectWrite are part of Windows.
+- Administrator rights to clear memory. Without them the app still runs, but only shows memory usage.
+- Use the x64 build on 64-bit Windows and the x86 build on 32-bit Windows.
 
- - The software could include technical or other mistakes, inaccuracies or typographical errors.
- - The software may be out of date, and we make no commitment to update such materials.
- - We assume no responsibility for errors or omissions in the software or documentation available from this website.
-In no event shall we be liable to you or any third parties for any special, punitive, incidental, indirect or consequential damages of any kind, or any damages whatsoever, including, without limitation, those resulting from loss of use, lost data or profits, or any liability, arising out of or in connection with the use of this software.
 
-##
+### Tested so far
 
-[![forthebadge](https://forthebadge.com/images/badges/built-with-resentment.svg)](https://forthebadge.com)
+| Build | Compiles | Run on Windows |
+|---|---|---|
+| x64 | Yes (MSVC, MinGW-w64) | Yes, on 64-bit Windows |
+| x86 | Yes (MSVC, MinGW-w64) | Not yet |
+| ARM64 | Not built | No |
+
+Not yet tested: the x86 build (it can be tried on 64-bit Windows, where it runs as a 32-bit app and reads memory figures a different way, but 32-bit Windows itself is untested), Windows 7 and Windows 8.1. `ClearMemoryCLI.exe` has not been run on Windows yet.
+
+## Building
+
+Run from this folder:
+
+```
+build.cmd                 builds x64 + x86, release
+build.cmd x64             one architecture
+build.cmd debug           debug build
+build.cmd msvc | mingw    force a compiler
+clean.cmd                 delete build\ and dist\
+```
+
+Output: `ClearMemory.exe` and `ClearMemoryCLI.exe` in `dist\x64` and `dist\x86`.
+
+The script finds a compiler automatically:
+
+- **Visual Studio 2019/2022 or Build Tools** with the "Desktop development with C++" workload (preferred). Install Build Tools with:
+  `winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`
+- **llvm-mingw** (use the *msvcrt* build so the exe runs on Windows 7). Put its `bin` folder on `PATH`, or extract it to `tools\llvm-mingw`.
+
+## Using it
+
+- Starts in the notification area. Click the tray icon to open the window; right-click for the menu.
+- Opened without administrator rights (needed to clear memory), it asks whether to restart as admin, with a "Don't ask again" option. **Settings › Launch as administrator** sets this to Ask, Always (go straight to the UAC prompt) or Never. Without admin rights it runs in monitoring-only mode, with **Restart as admin** available.
+- **Clear now** runs the selected steps on a background thread; the window shows each step's progress and the taskbar button fills while it runs.
+- Settings: timer and low-memory triggers (each on/off independently, with a cooldown), which steps to run, process exclusions (type a name or pick from running processes), notifications, theme, start with Windows, settings location (AppData or portable), export/import.
+- The close button asks whether to minimize to the notification area or exit, with a "Remember my choice" option. **Settings › Close button** sets this to Ask, Tray or Exit. Esc always hides the window to the tray; the tray menu always has Exit.
+
+### Start with Windows
+
+- Toggled while running as admin: creates a scheduled task "Clear Memory" that starts it elevated at sign-in, without a UAC prompt. It has no 3-day time limit and isn't blocked on battery power.
+- Toggled without admin: adds a normal startup entry (starts in monitoring-only mode).
+
+### Settings file
+
+- Default: `%APPDATA%\Clear Memory\settings.ini`
+- Portable: `settings.ini` next to `ClearMemory.exe` (if that file exists, it is used)
+
+### Command line
+
+| Option | Effect |
+|---|---|
+| `--autostart` | Start in the tray only, no elevation prompt (used by startup) |
+| `--show` | Open the window |
+| `--clear` | Clear now (passes to the running copy if there is one) |
+| `--toggle-pause` | Pause/resume automatic clearing |
+| `--no-elevate` | Don't ask for admin rights on launch |
+
+The taskbar jump list also offers **Clear now** and **Pause or resume automatic clearing**.
+
+## Command-line version (ClearMemoryCLI.exe)
+
+`ClearMemoryCLI.exe` is built next to the app and does the same clearing with no window, for scripts and scheduled jobs.
+It never shows a UAC prompt: run it from an elevated terminal (or a task set to run with highest privileges).
+
+```
+ClearMemoryCLI clear                         clear once, then exit
+ClearMemoryCLI clear --steps ws,standby      only some steps (ws, modified, p0, standby, all)
+ClearMemoryCLI watch --every 30m             clear every 30 minutes until Ctrl+C
+ClearMemoryCLI watch --below 20 --cooldown 10m
+                                             clear when available memory drops below 20%
+ClearMemoryCLI status --json                 memory figures as JSON
+ClearMemoryCLI help                          all options
+```
+
+Other options: `--exclude game.exe,obs64.exe`, `--force` (ignore exclusions), `--json`, `--quiet`.
+
+**Settings:** by default the CLI reads the app's settings file (same locations as the app) for its steps, exclusions, timer, low-memory threshold and cooldown, if the file exists. Options on the command line override it. `--no-config` ignores the file; `--config <file>` uses a specific one.
+
+**Running alongside the app:** `watch` won't start while the Clear Memory app (or another `watch`) is running, so the two don't clear at the same time. `--allow-concurrent` overrides this. `clear` and `status` always run.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Invalid command or options |
+| 2 | Skipped: an excluded process is running |
+| 3 | Needs administrator rights |
+| 4 | One or more steps failed |
+| 5 | `watch` refused: the app or another watch is running |
+| 6 | Settings file could not be read |
+
+## Project layout
+
+```
+src\            engine: clearing, stats, settings, startup, tray, triggers
+src\ui\         Direct2D window, views and widgets
+src\cli\        ClearMemoryCLI.exe (uses the shared engine files in src\)
+src\ui\icons_gen.h, theme_gen.h   generated from design\ (node tools\gen_headers.js)
+res\            icon, manifest, version info
+design\         UI design handoff (open design\index.html)
+tools\          header and icon generators (only needed if the design changes)
+```
+
+## Notes
+
+- Clearing the standby list drops Windows' file cache, so apps may load a little slower afterwards while the cache refills.
+- Not code-signed, so Windows SmartScreen may warn the first time it runs.
