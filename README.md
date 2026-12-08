@@ -116,7 +116,7 @@ In `src/version.h`, keep the three numbers and the string in step (e.g. `2`, `0`
 - Every time it starts, it shows the disclaimer (see below); choose **I agree** to continue or **Exit** to quit. It then runs in the notification area. Click the tray icon to open the window; right-click for the menu.
 - Opened without administrator rights (needed to clear memory), it asks whether to restart as admin, with a "Don't ask again" option. **Settings › Launch as administrator** sets this to Ask, Always (go straight to the UAC prompt) or Never. Without admin rights it runs in monitoring-only mode, with **Restart as admin** available.
 - **Clear now** runs the selected steps on a background thread; the window shows each step's progress and the taskbar button fills while it runs.
-- Settings: timer and low-memory triggers (each on/off independently, with a cooldown), which steps to run (or SSD-friendly mode), process exclusions (type a name or pick from running processes), notifications, theme, start with Windows, settings location (AppData or portable), export/import.
+- Settings: timer and low-memory triggers (each on/off independently, with a cooldown), which steps to run (or SSD-friendly mode), process exclusions (type a name, pick from running processes, or browse for a program file), notifications, theme, start with Windows, settings location (AppData or portable), export/import.
 - The close button asks whether to minimize to the notification area or exit, with a "Remember my choice" option. **Settings › Close button** sets this to Ask, Tray or Exit. Esc always hides the window to the tray; the tray menu always has Exit.
 
 ### Start with Windows
@@ -226,7 +226,7 @@ tools\
 
 #### DISCLAIMER
 
-The app shows this disclaimer every time it starts, and it can't be used until you choose **I agree**. `ClearMemoryCLI` needs `--agree-disclaimer` to `clear` or `watch` (see the text with `ClearMemoryCLI disclaimer`).
+The app shows this disclaimer every time it starts, and it can't be used until you choose **I agree**. You can read it again from Settings › About › Disclaimer. `ClearMemoryCLI` needs `--agree-disclaimer` to `clear` or `watch` (see the text with `ClearMemoryCLI disclaimer`).
 
 **How clearing uses your drive**
 Clearing the modified page list writes data that is waiting in memory to your drive, mostly to the pagefile. Clearing working sets moves more data onto that list, so it leads to more writes. Clearing the standby list writes nothing, but data it held has to be read from the drive again when it is next needed.

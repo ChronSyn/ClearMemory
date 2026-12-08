@@ -33,3 +33,4 @@ static const DisclaimerPart kDisclaimer[] = {
 };
 
 #define DISCLAIMER_ACCEPT L"By choosing I agree, you accept these terms. You'll be asked each time Clear Memory starts."
+#define DISCLAIMER_ACCEPTED L"You accepted these terms when Clear Memory started."

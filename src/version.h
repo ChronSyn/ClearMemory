@@ -7,5 +7,5 @@
 
 #define APP_VER_MAJOR  2
 #define APP_VER_MINOR  0
-#define APP_VER_PATCH  1
-#define APP_VER_STRING "2.0.1"
+#define APP_VER_PATCH  2
+#define APP_VER_STRING "2.0.2"

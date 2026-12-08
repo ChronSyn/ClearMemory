@@ -485,6 +485,32 @@ void AddExclusionFromEdit() {
     Invalidate();
 }
 
+static void BrowseForExclusion() {
+    wchar_t path[MAX_PATH] = L"", dir[MAX_PATH] = L"";
+    SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, SHGFP_TYPE_CURRENT, dir);
+    OPENFILENAMEW ofn;
+    ZeroMemory(&ofn, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = u.hwnd;
+    ofn.lpstrTitle = L"Choose a program to exclude";
+    ofn.lpstrFilter = L"Programs (*.exe)\0*.exe\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = dir;
+    // Shortcuts (.lnk) are resolved to the program they point to.
+    ofn.Flags = OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (!GetOpenFileNameW(&ofn)) return;
+    // Exclusions match the running process's file name, so keep just that part.
+    const wchar_t* name = path;
+    for (const wchar_t* p = path; *p; p++) if (*p == L'\\' || *p == L'/') name = p + 1;
+    if (!ValidateExclusion(name)) { Invalidate(); return; }
+    lstrcpynW(g.set.ex[g.set.exCount++], name, EX_NAME_LEN);
+    OnSettingChanged();
+    wchar_t msg[128];
+    Fmt(msg, 128, L"Added %s.", name);
+    ShowToast(msg);
+}
+
 static void AddExclusion(const wchar_t* name) {
     if (IsExcluded(name) || g.set.exCount >= MAX_EXCLUSIONS || lstrlenW(name) >= EX_NAME_LEN) return;
     lstrcpynW(g.set.ex[g.set.exCount++], name, EX_NAME_LEN);
@@ -619,6 +645,7 @@ void Activate(int id) {
     case K_EX_INPUT: SetFocusId(id); break;
     case K_EX_ADD: AddExclusionFromEdit(); break;
     case K_PICK_OPEN: OpenPicker(); break;
+    case K_EX_BROWSE: BrowseForExclusion(); break;
     case K_SCRIM:
     case K_PICK_CLOSE:
     case K_PICK_DONE: ClosePicker(); break;
@@ -627,6 +654,23 @@ void Activate(int id) {
     case K_CLOSEACT: g.set.closeAction = i; OnSettingChanged(); break;
     case K_DLG_CHECK: u.dialogCheck = !u.dialogCheck; break;
     case K_DISC_EXIT: ExitApp(); return;
+    case K_DISC_VIEW:
+        CommitNumber();
+        u.discView = true;
+        u.discScroll = 0;
+        u.focus = MakeId(K_DISC_CLOSE);
+        u.viewAnimStart = NowSec();
+        u.viewDir = 1;
+        if (GetFocus() != u.hwnd) SetFocus(u.hwnd);
+        Invalidate();
+        return;
+    case K_DISC_CLOSE:
+        u.discView = false;
+        u.focus = MakeId(K_DISC_VIEW);
+        u.viewAnimStart = NowSec();
+        u.viewDir = -1;
+        Invalidate();
+        return;
     case K_DISC_AGREE:
         OnDisclaimerAccepted();
         u.focus = MakeId(K_CLEAR);
@@ -772,7 +816,7 @@ static void DrawTitleBar() {
     if (hv > 0 || u.pressed == id) u.gfx.Fill(R(x, 0, 46, TITLE_H), Alpha(C(t.surface_3), u.pressed == id ? 1 : hv));
     u.gfx.Icon(IC_MINIMIZE, x + 17, 10, 12, C(t.text));
     x -= 4 + 28;
-    if (g.agreed) IconButton(R(x, 2, 28, 28), MakeId(K_GEAR), IC_SETTINGS, 16, false, L"Settings (Ctrl+,)");
+    if (g.agreed && !u.discView) IconButton(R(x, 2, 28, 28), MakeId(K_GEAR), IC_SETTINGS, 16, false, L"Settings (Ctrl+,)");
 }
 
 static void DrawToast() {
@@ -858,7 +902,7 @@ static void Render() {
         u.gfx.PushOpacity(k);
         u.gfx.Translate(16 * (1 - k) * (u.viewDir >= 0 ? 1 : -1), 0);
     }
-    if (!g.agreed) DrawDisclaimer(body);
+    if (!g.agreed || u.discView) DrawDisclaimer(body);
     else if (u.view == 0) DrawMain(body);
     else DrawSettings(body);
     if (transitioning) {
@@ -881,7 +925,7 @@ static void Render() {
 
     if (!u.gfx.EndFrame()) { Invalidate(); return; }
 
-    PlaceEdit(u.exEdit, u.exEditVisible && !u.pickerOpen && !u.dialog && g.agreed, u.exEditRect);
+    PlaceEdit(u.exEdit, u.exEditVisible && !u.pickerOpen && !u.dialog && g.agreed && !u.discView, u.exEditRect);
     PlaceEdit(u.pickEdit, u.pickEditVisible && !u.dialog, u.pickEditRect);
     if (u.animating) SetTimer(u.hwnd, TIMER_ANIM, 16, nullptr);
     else KillTimer(u.hwnd, TIMER_ANIM);
@@ -935,9 +979,10 @@ static bool OnKey(WPARAM vk, bool fromEdit) {
     bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
     int fk = KindOf(u.focus), fi = IdxOf(u.focus);
 
-    if (!g.agreed) {
+    if (!g.agreed || u.discView) {
         if (vk == VK_TAB) { MoveFocus(shift ? -1 : 1); return true; }
-        if (vk == VK_LEFT || vk == VK_RIGHT) {
+        if (u.discView && (vk == VK_ESCAPE || (vk == VK_LEFT && alt))) { Activate(MakeId(K_DISC_CLOSE)); return true; }
+        if (!u.discView && (vk == VK_LEFT || vk == VK_RIGHT)) {
             u.focusVisible = true;
             SetFocusId(MakeId(KindOf(u.focus) == K_DISC_AGREE ? K_DISC_EXIT : K_DISC_AGREE));
             return true;
@@ -1275,7 +1320,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: {
         float d = -(float)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 48.0f;
         if (u.dialog) return 0;
-        if (!g.agreed) { u.discScroll += d; if (u.discScroll < 0) u.discScroll = 0; Invalidate(); return 0; }
+        if (!g.agreed || u.discView) { u.discScroll += d; if (u.discScroll < 0) u.discScroll = 0; Invalidate(); return 0; }
         if (u.pickerOpen) {
             float maxS = u.pickContentH - u.pickViewH;
             if (maxS < 0) maxS = 0;
@@ -1439,6 +1484,7 @@ void UiShow() {
     SetForegroundWindow(u.hwnd);
     SetFocus(u.hwnd);
     u.discScroll = 0;
+    u.discView = false;
     if (!g.agreed) u.focus = MakeId(K_DISC_AGREE);
     else if (g.askElevateOnShow && !g.elevated) {
         g.askElevateOnShow = false;

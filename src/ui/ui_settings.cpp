@@ -356,7 +356,15 @@ float SettingsLayout(float width, bool draw) {
             ay += hh + 6;
         }
         float pw = ButtonWidth(L"Choose from running processes", IC_SEARCH, true, false);
+        float fw = ButtonWidth(L"Browse\x2026", IC_FOLDER, true, false);
         Button(R(x - 10, ay, pw, 28), MakeId(K_PICK_OPEN), L"Choose from running processes", IC_SEARCH, BTN_GHOST, true, false, nullptr);
+        // Next to it when there's room, otherwise on its own line.
+        if (pw - 10 + 4 + fw <= w) {
+            Button(R(x - 10 + pw + 4, ay, fw, 28), MakeId(K_EX_BROWSE), L"Browse\x2026", IC_FOLDER, BTN_GHOST, true, false, L"Choose a program file");
+        } else {
+            ay += 28 + 2;
+            Button(R(x - 10, ay, fw, 28), MakeId(K_EX_BROWSE), L"Browse\x2026", IC_FOLDER, BTN_GHOST, true, false, L"Choose a program file");
+        }
         y = ay + 28 + 12;
     }
     y = EndGroup(y);
@@ -377,6 +385,17 @@ float SettingsLayout(float width, bool draw) {
         float bh = LabelBlock(0, 0, cw - 28, APP_NAME, ver, false, true);
         float h = bh + 20 < 52 ? 52 : bh + 20;
         LabelBlock(X0 + 16, y + (h - bh) / 2, cw - 28, APP_NAME, ver, false, false);
+        y += h;
+    }
+    {
+        Separator(y);
+        const wchar_t* help = L"Drive writes, SSD wear, performance and warranty.";
+        float bw = ButtonWidth(L"View", -1, true, false);
+        float w = cw - 16 - 12 - bw - 12;
+        float bh = LabelBlock(0, 0, w, L"Disclaimer", help, false, true);
+        float h = bh + 20 < 52 ? 52 : bh + 20;
+        LabelBlock(X0 + 16, y + (h - bh) / 2, w, L"Disclaimer", help, false, false);
+        Button(R(X1 - 12 - bw, u.gfx.Snap(y + (h - 28) / 2), bw, 28), MakeId(K_DISC_VIEW), L"View", -1, BTN_SECONDARY, true, false, nullptr);
         y += h;
     }
     {
@@ -655,8 +674,9 @@ static float DisclaimerContent(float x0, float y0, float cw) {
         }
         y += 8;
     }
-    float ah = u.gfx.Measure(DISCLAIMER_ACCEPT, TS_CAPTION, cw, TF_WRAP).h;
-    DText(DISCLAIMER_ACCEPT, R(x0, y, cw, ah + 2), TS_CAPTION, C(t.text_3), TF_WRAP);
+    const wchar_t* accept = g.agreed ? DISCLAIMER_ACCEPTED : DISCLAIMER_ACCEPT;
+    float ah = u.gfx.Measure(accept, TS_CAPTION, cw, TF_WRAP).h;
+    DText(accept, R(x0, y, cw, ah + 2), TS_CAPTION, C(t.text_3), TF_WRAP);
     y += ah + 16;
     return y - y0;
 }
@@ -703,6 +723,14 @@ void DrawDisclaimer(RectF body) {
     float fy = u.H - footH;
     u.gfx.Fill(R(0, fy, u.W, footH), C(t.bg));
     u.gfx.Fill(R(0, fy, u.W, u.gfx.Hair()), C(t.border));
+    float by0 = u.gfx.Snap(fy + (footH - 32) / 2);
+    if (g.agreed) {
+        // Opened again from Settings > About
+        float cwid = ButtonWidth(L"Close", -1, false, false);
+        if (cwid < 96) cwid = 96;
+        Button(R(u.W - 16 - cwid, by0, cwid, 32), MakeId(K_DISC_CLOSE), L"Close", -1, BTN_PRIMARY, false, false, L"Back to Settings (Esc)");
+        return;
+    }
     float aw = ButtonWidth(L"I agree", -1, false, false), ew = ButtonWidth(L"Exit", -1, false, false);
     if (aw < 96) aw = 96;
     if (ew < 80) ew = 80;

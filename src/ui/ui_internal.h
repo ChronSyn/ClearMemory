@@ -25,7 +25,8 @@ enum Kind {
     // dialog
     K_DLG_SCRIM, K_DLG_PRIMARY, K_DLG_SECONDARY, K_DLG_CHECK,
     // disclaimer
-    K_DISC_AGREE, K_DISC_EXIT,
+    K_DISC_AGREE, K_DISC_EXIT, K_DISC_VIEW, K_DISC_CLOSE,
+    K_EX_BROWSE,
 };
 enum DialogKind { DLG_NONE, DLG_ELEVATE, DLG_CLOSE };
 inline int MakeId(int kind, int idx = 0) { return (kind << 16) | (idx & 0xFFFF); }
@@ -120,6 +121,7 @@ struct Ui {
     UINT taskbarButtonCreated;
 
     float discScroll, discContentH, discViewTop, discViewH;
+    bool discView;           // re-reading the disclaimer from Settings > About
 
     int dialog;              // DialogKind
     double dialogAnimStart;
