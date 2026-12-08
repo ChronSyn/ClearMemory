@@ -24,13 +24,15 @@ enum Kind {
     K_ELEV, K_CLOSEACT,
     // dialog
     K_DLG_SCRIM, K_DLG_PRIMARY, K_DLG_SECONDARY, K_DLG_CHECK,
+    // disclaimer
+    K_DISC_AGREE, K_DISC_EXIT,
 };
 enum DialogKind { DLG_NONE, DLG_ELEVATE, DLG_CLOSE };
 inline int MakeId(int kind, int idx = 0) { return (kind << 16) | (idx & 0xFFFF); }
 inline int KindOf(int id) { return id >> 16; }
 inline int IdxOf(int id) { return id & 0xFFFF; }
 
-enum Toggle { TG_STARTUP, TG_TIMER, TG_THR, TG_WS, TG_MOD, TG_P0, TG_SB, TG_NCLEAR, TG_NSKIP, TG_COUNT };
+enum Toggle { TG_STARTUP, TG_TIMER, TG_THR, TG_WS, TG_MOD, TG_P0, TG_SB, TG_NCLEAR, TG_NSKIP, TG_SSD, TG_COUNT };
 enum NumField { NUM_TIMER, NUM_COOLDOWN, NUM_COUNT };
 
 struct Hit {
@@ -117,6 +119,8 @@ struct Ui {
     ITaskbarList3* taskbar;
     UINT taskbarButtonCreated;
 
+    float discScroll, discContentH, discViewTop, discViewH;
+
     int dialog;              // DialogKind
     double dialogAnimStart;
     bool dialogCheck;
@@ -167,6 +171,7 @@ void DrawMain(RectF body);
 void DrawSettings(RectF body);
 void DrawPicker(RectF body);
 void DrawDialog(RectF body);
+void DrawDisclaimer(RectF body);
 void OpenDialog(int kind);
 void DialogResult(int choice);   // 1 primary, 2 secondary, 0 cancel
 float SettingsLayout(float width, bool draw);   // returns content height

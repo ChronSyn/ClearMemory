@@ -15,3 +15,6 @@ bool SettingsSetPortable(Settings* s, bool portable, wchar_t* err, int errCap);
 bool SettingsExport(const Settings* s, const wchar_t* path);
 bool SettingsImport(Settings* s, const wchar_t* path); // validates and replaces current settings
 void SettingsClampAll(Settings* s);
+// The steps that will actually run: ops, minus working sets and the modified list in SSD-friendly mode.
+void SettingsEffectiveOps(const Settings* s, bool ops[STEP_COUNT]);
+bool StepBlockedBySsdMode(int step);   // working sets and the modified list

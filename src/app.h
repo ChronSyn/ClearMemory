@@ -32,6 +32,7 @@
 #define APP_UI_CLASS    L"ClearMemory2026.Window"
 #define APP_MUTEX_NAME  L"Local\\ClearMemory2026.SingleInstance"
 #define APP_ACTIVATE_MSG L"ClearMemory2026.Activate"
+#define APP_HANDOFF_EVENT L"Local\\ClearMemory2026.Handoff.%lu"   // + pid of the instance restarting
 
 #if defined(_WIN64)
 #define APP_BITNESS L"64-bit"
@@ -121,6 +122,7 @@ struct Settings {
     int thr;                // percent available
     int cooldown;           // minutes
     bool ops[STEP_COUNT];
+    bool ssdFriendly;       // skip the steps that lead to pagefile writes (working sets, modified list)
     bool notifyClear;
     bool notifySkip;
     bool paused;
@@ -156,6 +158,7 @@ struct App {
     ULONGLONG lastAutoAt;       // tick of the last low-memory clear (or skip)
     bool adminNoticeShown;
     bool askElevateOnShow;  // show the "restart as administrator?" question when the window opens
+    bool agreed;            // disclaimer accepted this session; nothing is cleared until it is
 };
 
 extern App g;
@@ -176,6 +179,7 @@ void SetPaused(bool paused);
 void RestartElevated();
 void ExitApp();
 void ResetTimer();
+void OnDisclaimerAccepted();
 void ApplyTheme();          // recompute effective theme and refresh UI + tray
 void OnSettingChanged();    // persists settings and refreshes dependent state
 bool AnyOpEnabled();

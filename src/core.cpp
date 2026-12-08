@@ -198,7 +198,7 @@ void Sample() {
     PushSample();
 
     ULONGLONG now = GetTickCount64();
-    if (g.elevated && !g.set.paused) {
+    if (g.elevated && !g.set.paused && g.agreed) {
         if (g.set.timerOn && now >= g.nextTimerDue) {
             ResetTimer();
             if (!g.clearing.active) StartClear(SRC_TIMER, false);
@@ -374,7 +374,9 @@ void AllowMessage(HWND hwnd, UINT msg) {
 
 // ---------------------------------------------------------------- public
 bool AnyOpEnabled() {
-    for (int i = 0; i < STEP_COUNT; i++) if (g.set.ops[i]) return true;
+    bool ops[STEP_COUNT];
+    SettingsEffectiveOps(&g.set, ops);
+    for (int i = 0; i < STEP_COUNT; i++) if (ops[i]) return true;
     return false;
 }
 
@@ -389,6 +391,7 @@ int RunningExclusions(wchar_t* first, int cap) {
 }
 
 void StartClear(ClearSource src, bool force) {
+    if (!g.agreed) { UiShow(); return; }   // the disclaimer must be accepted first
     if (g.clearing.active || !g.elevated || !AnyOpEnabled()) return;
     if (!force) {
         wchar_t first[64];
@@ -418,10 +421,10 @@ void StartClear(ClearSource src, bool force) {
     WorkerArgs* a = (WorkerArgs*)calloc(1, sizeof(WorkerArgs));
     if (!a) return;
     a->core = g.core;
+    SettingsEffectiveOps(&g.set, a->ops);
     for (int i = 0; i < STEP_COUNT; i++) {
-        a->ops[i] = g.set.ops[i];
-        c.steps[i].state = g.set.ops[i] ? SS_PENDING : SS_SKIPPED;
-        if (!g.set.ops[i]) lstrcpynW(c.steps[i].detail, L"off in Settings", 48);
+        c.steps[i].state = a->ops[i] ? SS_PENDING : SS_SKIPPED;
+        if (!a->ops[i]) lstrcpynW(c.steps[i].detail, g.set.ops[i] ? L"SSD-friendly mode" : L"off in Settings", 48);
     }
     c.src = src;
     c.active = true;
@@ -445,10 +448,32 @@ void SetPaused(bool paused) {
 }
 
 void RestartElevated() {
-    wchar_t args[64];
-    Fmt(args, 64, L"--wait %lu%s", GetCurrentProcessId(), UiIsOpen() ? L" --show" : L" --autostart");
+    wchar_t args[96];
+    Fmt(args, 96, L"--wait %lu%s%s", GetCurrentProcessId(), UiIsOpen() ? L" --show" : L" --autostart",
+        g.agreed ? L" --accepted" : L"");
     SettingsSave(&g.set);
-    if (RelaunchElevated(args)) ExitApp();
+    // The new copy confirms the hand-over through this event, so it can skip the disclaimer
+    // that was already accepted in this session.
+    wchar_t name[96];
+    Fmt(name, 96, APP_HANDOFF_EVENT, GetCurrentProcessId());
+    HANDLE handoff = g.agreed ? CreateEventW(nullptr, TRUE, FALSE, name) : nullptr;
+    if (RelaunchElevated(args)) {
+        if (handoff) WaitForSingleObject(handoff, 10000);
+        if (handoff) CloseHandle(handoff);
+        ExitApp();
+        return;
+    }
+    if (handoff) CloseHandle(handoff);
+}
+
+void OnDisclaimerAccepted() {
+    g.agreed = true;
+    ResetTimer();
+    UpdateTray(false);
+    if (!g.elevated && !g.set.paused && (g.set.timerOn || g.set.thrOn) && !g.adminNoticeShown) {
+        Notify(L"Automatic clearing is off", L"Clear Memory needs administrator rights. Open it and choose Restart as admin.", true);
+        g.adminNoticeShown = true;
+    }
 }
 
 void ExitApp() {
@@ -512,11 +537,8 @@ bool CoreInit(int showCmd, bool showWindow) {
     SetTimer(g.core, TIMER_SAMPLE, 1000, nullptr);
 
     if (g.elevated && g.set.startup) StartupRefreshTask();
-    if (!g.elevated && !g.set.paused && (g.set.timerOn || g.set.thrOn)) {
-        Notify(L"Automatic clearing is off", L"Clear Memory needs administrator rights. Open it and choose Restart as admin.", true);
-        g.adminNoticeShown = true;
-    }
-    if (showWindow) UiShow();
+    // The disclaimer has to be accepted at every start, so the window always opens until it is.
+    if (showWindow || !g.agreed) UiShow();
     return true;
 }
 

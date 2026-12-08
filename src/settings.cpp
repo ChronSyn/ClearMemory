@@ -99,6 +99,7 @@ static void ReadFrom(Settings* s, const wchar_t* file) {
     s->ops[STEP_MOD] = GetInt(file, L"ClearModifiedList", s->ops[STEP_MOD]) != 0;
     s->ops[STEP_P0] = GetInt(file, L"ClearPriority0Standby", s->ops[STEP_P0]) != 0;
     s->ops[STEP_SB] = GetInt(file, L"ClearStandby", s->ops[STEP_SB]) != 0;
+    s->ssdFriendly = GetInt(file, L"SsdFriendlyMode", s->ssdFriendly) != 0;
     s->notifyClear = GetInt(file, L"NotifyAfterClear", s->notifyClear) != 0;
     s->notifySkip = GetInt(file, L"NotifyWhenSkipped", s->notifySkip) != 0;
     s->paused = GetInt(file, L"Paused", s->paused) != 0;
@@ -144,6 +145,7 @@ static bool WriteTo(const Settings* s, const wchar_t* file) {
     PutInt(file, L"ClearModifiedList", s->ops[STEP_MOD]);
     PutInt(file, L"ClearPriority0Standby", s->ops[STEP_P0]);
     PutInt(file, L"ClearStandby", s->ops[STEP_SB]);
+    PutInt(file, L"SsdFriendlyMode", s->ssdFriendly);
     PutInt(file, L"NotifyAfterClear", s->notifyClear);
     PutInt(file, L"NotifyWhenSkipped", s->notifySkip);
     PutInt(file, L"Paused", s->paused);
@@ -166,6 +168,12 @@ static bool WriteTo(const Settings* s, const wchar_t* file) {
     }
     WritePrivateProfileStringW(nullptr, nullptr, nullptr, file); // flush the profile cache
     return true;
+}
+
+bool StepBlockedBySsdMode(int step) { return step == STEP_WS || step == STEP_MOD; }
+
+void SettingsEffectiveOps(const Settings* s, bool ops[STEP_COUNT]) {
+    for (int i = 0; i < STEP_COUNT; i++) ops[i] = s->ops[i] && !(s->ssdFriendly && StepBlockedBySsdMode(i));
 }
 
 void SettingsLoad(Settings* s) {

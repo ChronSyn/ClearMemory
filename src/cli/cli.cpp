@@ -5,6 +5,7 @@
 #include "../memory.h"
 #include "../settings.h"
 #include "../system.h"
+#include "../disclaimer.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,9 +21,10 @@ enum ExitCode {
     EXIT_STEP_FAILED = 4,
     EXIT_ALREADY_RUNNING = 5,
     EXIT_CONFIG = 6,
+    EXIT_NOT_AGREED = 7,
 };
 
-enum Command { CLI_NONE, CLI_CLEAR, CLI_WATCH, CLI_STATUS, CLI_HELP, CLI_VERSION };
+enum Command { CLI_NONE, CLI_CLEAR, CLI_WATCH, CLI_STATUS, CLI_HELP, CLI_VERSION, CLI_DISCLAIMER };
 
 const wchar_t* const kWatchMutex = L"Local\\ClearMemory2026.CliWatch";
 const wchar_t* const kStepKeys[STEP_COUNT] = { L"workingSets", L"modifiedList", L"priority0Standby", L"standby" };
@@ -110,6 +112,39 @@ void Duration(ULONGLONG ms, wchar_t* out, int cap) {
     else Fmt(out, cap, L"%d s", (int)s);
 }
 
+// Word-wraps text to the console width (80 columns) with an indent.
+void WriteWrapped(HANDLE h, bool console, const wchar_t* text, int indent) {
+    const int width = 79;
+    wchar_t line[256];
+    const wchar_t* p = text;
+    while (*p) {
+        int avail = width - indent, n = lstrlenW(p), take = n;
+        if (n > avail) {
+            take = avail;
+            while (take > 0 && p[take] != L' ') take--;
+            if (take == 0) take = avail;
+        }
+        int o = 0;
+        for (int i = 0; i < indent; i++) line[o++] = L' ';
+        for (int i = 0; i < take && o < 254; i++) line[o++] = p[i];
+        line[o++] = L'\n';
+        line[o] = 0;
+        WriteRaw(h, console, line);
+        p += take;
+        while (*p == L' ') p++;
+    }
+}
+
+void PrintDisclaimer(HANDLE h, bool console) {
+    WriteRaw(h, console, L"Clear Memory - " DISCLAIMER_TITLE L"\n\n");
+    for (size_t i = 0; i < sizeof(kDisclaimer) / sizeof(kDisclaimer[0]); i++) {
+        WriteRaw(h, console, kDisclaimer[i].heading);
+        WriteRaw(h, console, L"\n");
+        WriteWrapped(h, console, kDisclaimer[i].text, 2);
+        WriteRaw(h, console, L"\n");
+    }
+}
+
 // ---------------------------------------------------------------- options
 struct Opts {
     Command cmd;
@@ -125,7 +160,7 @@ struct Opts {
     ULONGLONG cooldownMs;
     int exCount;
     wchar_t ex[MAX_EXCLUSIONS][EX_NAME_LEN];
-    bool force, json, quiet, allowConcurrent;
+    bool force, json, quiet, allowConcurrent, agree, ssdFriendly;
 };
 
 // "30m", "2h", "90s", plain number = minutes.
@@ -208,6 +243,8 @@ bool ParseArgs(int argc, wchar_t** argv, Opts* o) {
         else if (!lstrcmpiW(a, L"status")) o->cmd = CLI_STATUS;
         else if (!lstrcmpiW(a, L"help") || !lstrcmpiW(a, L"--help") || !lstrcmpiW(a, L"-h") || !lstrcmpiW(a, L"/?")) o->cmd = CLI_HELP;
         else if (!lstrcmpiW(a, L"--version") || !lstrcmpiW(a, L"version")) o->cmd = CLI_VERSION;
+        else if (!lstrcmpiW(a, L"disclaimer")) o->cmd = CLI_DISCLAIMER;
+        else if (!lstrcmpiW(a, L"--agree-disclaimer")) o->agree = true;
         else if (!lstrcmpiW(a, L"--no-config")) o->noConfig = true;
         else if (!lstrcmpiW(a, L"--config")) { if (!NeedValue(i, argc, a)) return false; lstrcpynW(o->config, argv[++i], MAX_PATH); }
         else if (!lstrcmpiW(a, L"--steps")) { if (!NeedValue(i, argc, a) || !ParseSteps(argv[++i], o->ops)) return false; o->stepsSet = true; }
@@ -239,6 +276,7 @@ bool ParseArgs(int argc, wchar_t** argv, Opts* o) {
             o->cooldownSet = true;
         }
         else if (!lstrcmpiW(a, L"--force")) o->force = true;
+        else if (!lstrcmpiW(a, L"--ssd-friendly")) o->ssdFriendly = true;
         else if (!lstrcmpiW(a, L"--json")) o->json = true;
         else if (!lstrcmpiW(a, L"--quiet") || !lstrcmpiW(a, L"-q")) o->quiet = true;
         else if (!lstrcmpiW(a, L"--allow-concurrent")) o->allowConcurrent = true;
@@ -256,6 +294,7 @@ struct Config {
     int below;
     ULONGLONG cooldownMs;
     wchar_t source[MAX_PATH];   // settings file used, or empty
+    bool ssdFriendly;           // working sets and the modified list were removed
 };
 
 bool BuildConfig(const Opts& o, Config* c) {
@@ -274,7 +313,11 @@ bool BuildConfig(const Opts& o, Config* c) {
     if (fromFile) lstrcpynW(c->source, SettingsPath(), MAX_PATH);
     else { s.timerOn = false; s.thrOn = false; s.exCount = 0; for (int i = 0; i < STEP_COUNT; i++) s.ops[i] = true; }
 
-    for (int i = 0; i < STEP_COUNT; i++) c->ops[i] = o.stepsSet ? o.ops[i] : s.ops[i];
+    // SSD-friendly mode: from --ssd-friendly, or from the settings file when --steps isn't given.
+    if (o.stepsSet) { for (int i = 0; i < STEP_COUNT; i++) s.ops[i] = o.ops[i]; s.ssdFriendly = false; }
+    if (o.ssdFriendly) s.ssdFriendly = true;
+    SettingsEffectiveOps(&s, c->ops);
+    c->ssdFriendly = s.ssdFriendly;
     for (int i = 0; i < s.exCount && c->exCount < MAX_EXCLUSIONS; i++) lstrcpynW(c->ex[c->exCount++], s.ex[i], EX_NAME_LEN);
     for (int i = 0; i < o.exCount && c->exCount < MAX_EXCLUSIONS; i++) {
         bool dup = false;
@@ -371,7 +414,8 @@ int DoClear(const Config& c, bool force, const wchar_t* trigger, bool verbose) {
     ZeroMemory(&run, sizeof(run));
     run.verbose = verbose;
     for (int i = 0; i < STEP_COUNT; i++) run.steps[i].state = c.ops[i] ? SS_PENDING : SS_SKIPPED;
-    if (verbose) Out(L"Clearing memory\x2026\n");
+    if (verbose) Out(c.ssdFriendly ? L"Clearing memory (SSD-friendly mode: working sets and modified page list skipped)\x2026\n"
+                                   : L"Clearing memory\x2026\n");
     MemStats after;
     double freed = MemClear(c.ops, 0, PrintStepCb, &run, &after);
     int failed = 0;
@@ -458,8 +502,9 @@ int CmdWatch(const Opts& o, const Config& c) {
     LocalClock(clock, 32);
     if (c.below) Out(L"Watching. Timer: %s. Low memory: below %d%% available (at most once every %s). Press Ctrl+C to stop.\n", c.everyMs ? every : L"off", c.below, cool);
     else Out(L"Watching. Timer: %s. Low memory: off. Press Ctrl+C to stop.\n", every);
-    Json(L"{\"time\":\"%s\",\"event\":\"started\",\"everySeconds\":%u,\"belowPercent\":%d,\"cooldownSeconds\":%u}\n",
-         clock, (unsigned)(c.everyMs / 1000), c.below, (unsigned)(c.cooldownMs / 1000));
+    Json(L"{\"time\":\"%s\",\"event\":\"started\",\"everySeconds\":%u,\"belowPercent\":%d,\"cooldownSeconds\":%u,\"ssdFriendly\":%s}\n",
+         clock, (unsigned)(c.everyMs / 1000), c.below, (unsigned)(c.cooldownMs / 1000), c.ssdFriendly ? L"true" : L"false");
+    if (c.ssdFriendly) Out(L"SSD-friendly mode: working sets and modified page list are skipped.\n");
 
     MemReader r;
     MemReaderInit(&r);
@@ -500,23 +545,27 @@ void PrintHelp() {
         L"  ClearMemoryCLI clear  [options]   Clear memory once, then exit\n"
         L"  ClearMemoryCLI watch  [options]   Clear on a timer and/or when memory runs low, until Ctrl+C\n"
         L"  ClearMemoryCLI status [options]   Show memory usage\n"
+        L"  ClearMemoryCLI disclaimer         Show the disclaimer\n"
         L"  ClearMemoryCLI help | --version\n\n");
     Out(L"Options:\n"
         L"  --steps <list>       Steps to run, comma-separated: ws, modified, p0, standby, all\n"
         L"  --exclude <list>     Extra process names that block clearing, e.g. game.exe,obs64.exe\n"
         L"  --force              Clear even if an excluded process is running\n"
+        L"  --ssd-friendly       Skip working sets and the modified list (no pagefile writes)\n"
         L"  --every <time>       watch: clear on a timer, e.g. 30m, 2h, 90s (off to disable)\n"
         L"  --below <percent>    watch: clear when available memory drops below this (off to disable)\n"
         L"  --cooldown <time>    watch: minimum time between low-memory clears (default 10m)\n"
         L"  --allow-concurrent   watch: run even if the Clear Memory app or another watch is running\n"
         L"  --config <file>      Read settings from this file\n"
         L"  --no-config          Ignore the Clear Memory app's settings file\n"
+        L"  --agree-disclaimer   Accept the disclaimer (required for clear and watch)\n"
         L"  --json               Machine-readable output (one JSON object per line)\n"
         L"  --quiet              Only print errors\n\n");
     Out(L"Settings: unless --no-config is given, the app's settings file (portable settings.ini next to\n"
         L"this exe, else %%APPDATA%%\\Clear Memory\\settings.ini) supplies the defaults for steps, exclusions,\n"
         L"timer, low-memory threshold and cooldown. Options on the command line override it.\n\n"
-        L"Clearing needs administrator rights: run from an elevated terminal.\n\n");
+        L"Clearing needs administrator rights: run from an elevated terminal.\n"
+        L"clear and watch also need --agree-disclaimer (read it with: ClearMemoryCLI disclaimer).\n\n");
     Out(L"Exit codes:\n"
         L"  0  Success\n"
         L"  1  Invalid command or options\n"
@@ -524,7 +573,8 @@ void PrintHelp() {
         L"  3  Needs administrator rights\n"
         L"  4  One or more steps failed\n"
         L"  5  watch refused: the Clear Memory app or another watch is running\n"
-        L"  6  Settings file could not be read\n");
+        L"  6  Settings file could not be read\n"
+        L"  7  Disclaimer not accepted (add --agree-disclaimer)\n");
 }
 
 } // namespace
@@ -555,8 +605,18 @@ int wmain(int argc, wchar_t** argv) {
         gQuiet = gJson = false;
         Out(L"%s\n", APP_VERSION_STR);
         return EXIT_OK;
+    case CLI_DISCLAIMER:
+        PrintDisclaimer(gOut, gOutConsole);
+        WriteRaw(gOut, gOutConsole, L"To accept it, add --agree-disclaimer to clear or watch.\n");
+        return EXIT_OK;
     default:
         break;
+    }
+
+    if ((o.cmd == CLI_CLEAR || o.cmd == CLI_WATCH) && !o.agree) {
+        PrintDisclaimer(gErr, gErrConsole);
+        Err(L"You need to accept the disclaimer above to clear memory. Add --agree-disclaimer to accept it.");
+        return EXIT_NOT_AGREED;
     }
 
     Config c;

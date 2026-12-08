@@ -12,7 +12,7 @@
 namespace {
 
 struct Args {
-    bool autostart, show, clear, togglePause, noElevate;
+    bool autostart, show, clear, togglePause, noElevate, accepted;
     DWORD waitPid;
 };
 
@@ -28,6 +28,7 @@ void ParseArgs(Args* a) {
         else if (!lstrcmpiW(s, L"--clear")) a->clear = true;
         else if (!lstrcmpiW(s, L"--toggle-pause")) a->togglePause = true;
         else if (!lstrcmpiW(s, L"--no-elevate")) a->noElevate = true;
+        else if (!lstrcmpiW(s, L"--accepted")) a->accepted = true;
         else if (!lstrcmpiW(s, L"--wait") && i + 1 < argc) {
             DWORD v = 0;
             for (const wchar_t* p = argv[++i]; *p >= L'0' && *p <= L'9'; p++) v = v * 10 + (DWORD)(*p - L'0');
@@ -123,8 +124,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int showCmd) {
     ParseArgs(&a);
 
     if (a.waitPid) {
-        HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, a.waitPid);
-        if (p) { WaitForSingleObject(p, 15000); CloseHandle(p); }
+        HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, a.waitPid);
+        if (p) {
+            // Restarted by a copy of this exe where the disclaimer was already accepted: carry it over.
+            if (a.accepted) {
+                wchar_t img[MAX_PATH], self[MAX_PATH];
+                DWORD n = MAX_PATH;
+                GetExePath(self, MAX_PATH);
+                if (QueryFullProcessImageNameW(p, 0, img, &n) && StrIEq(img, self)) {
+                    wchar_t name[96];
+                    Fmt(name, 96, APP_HANDOFF_EVENT, a.waitPid);
+                    HANDLE e = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
+                    if (e) { g.agreed = true; SetEvent(e); CloseHandle(e); }
+                }
+            }
+            WaitForSingleObject(p, 15000);
+            CloseHandle(p);
+        }
     }
 
     HANDLE mutex = CreateMutexW(nullptr, TRUE, APP_MUTEX_NAME);

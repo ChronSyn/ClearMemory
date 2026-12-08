@@ -519,6 +519,7 @@ static void DoToggle(int tg) {
     case TG_SB: s.ops[STEP_SB] = !s.ops[STEP_SB]; break;
     case TG_NCLEAR: s.notifyClear = !s.notifyClear; break;
     case TG_NSKIP: s.notifySkip = !s.notifySkip; break;
+    case TG_SSD: s.ssdFriendly = !s.ssdFriendly; break;
     }
     OnSettingChanged();
 }
@@ -625,6 +626,16 @@ void Activate(int id) {
     case K_ELEV: g.set.elevateMode = i; OnSettingChanged(); break;
     case K_CLOSEACT: g.set.closeAction = i; OnSettingChanged(); break;
     case K_DLG_CHECK: u.dialogCheck = !u.dialogCheck; break;
+    case K_DISC_EXIT: ExitApp(); return;
+    case K_DISC_AGREE:
+        OnDisclaimerAccepted();
+        u.focus = MakeId(K_CLEAR);
+        u.focusVisible = false;
+        u.viewAnimStart = NowSec();
+        u.viewDir = 1;
+        if (g.askElevateOnShow && !g.elevated) { g.askElevateOnShow = false; OpenDialog(DLG_ELEVATE); }
+        Invalidate();
+        return;
     case K_DLG_PRIMARY: DialogResult(1); return;
     case K_DLG_SECONDARY: DialogResult(2); return;
     case K_DLG_SCRIM: DialogResult(0); return;
@@ -672,6 +683,7 @@ void DialogResult(int choice) {
 
 void UiRequestClose() {
     if (!u.hwnd) return;
+    if (!g.agreed) { ExitApp(); return; }   // can't keep running without the disclaimer accepted
     switch (g.set.closeAction) {
     case CLOSE_TRAY: UiClose(); break;
     case CLOSE_EXIT: ExitApp(); break;
@@ -749,7 +761,7 @@ static void DrawTitleBar() {
 
     float x = u.W - 46;
     int id = MakeId(K_CLOSE);
-    AddHit(R(x, 0, 46, TITLE_H), id, 0, false, L"Close to tray (Esc)", false);
+    AddHit(R(x, 0, 46, TITLE_H), id, 0, false, g.agreed ? L"Close" : L"Exit", false);
     float hv = HoverT(id);
     if (hv > 0 || u.pressed == id) u.gfx.Fill(R(x, 0, 46, TITLE_H), Alpha(C(t.close_hover), u.pressed == id ? 1 : hv));
     u.gfx.Icon(IC_CLOSE, x + 17, 10, 12, Lerp(C(t.text), C(t.on_close_hover), u.pressed == id ? 1 : hv));
@@ -760,7 +772,7 @@ static void DrawTitleBar() {
     if (hv > 0 || u.pressed == id) u.gfx.Fill(R(x, 0, 46, TITLE_H), Alpha(C(t.surface_3), u.pressed == id ? 1 : hv));
     u.gfx.Icon(IC_MINIMIZE, x + 17, 10, 12, C(t.text));
     x -= 4 + 28;
-    IconButton(R(x, 2, 28, 28), MakeId(K_GEAR), IC_SETTINGS, 16, false, L"Settings (Ctrl+,)");
+    if (g.agreed) IconButton(R(x, 2, 28, 28), MakeId(K_GEAR), IC_SETTINGS, 16, false, L"Settings (Ctrl+,)");
 }
 
 static void DrawToast() {
@@ -846,7 +858,8 @@ static void Render() {
         u.gfx.PushOpacity(k);
         u.gfx.Translate(16 * (1 - k) * (u.viewDir >= 0 ? 1 : -1), 0);
     }
-    if (u.view == 0) DrawMain(body);
+    if (!g.agreed) DrawDisclaimer(body);
+    else if (u.view == 0) DrawMain(body);
     else DrawSettings(body);
     if (transitioning) {
         u.gfx.ResetTransform();
@@ -868,7 +881,7 @@ static void Render() {
 
     if (!u.gfx.EndFrame()) { Invalidate(); return; }
 
-    PlaceEdit(u.exEdit, u.exEditVisible && !u.pickerOpen && !u.dialog, u.exEditRect);
+    PlaceEdit(u.exEdit, u.exEditVisible && !u.pickerOpen && !u.dialog && g.agreed, u.exEditRect);
     PlaceEdit(u.pickEdit, u.pickEditVisible && !u.dialog, u.pickEditRect);
     if (u.animating) SetTimer(u.hwnd, TIMER_ANIM, 16, nullptr);
     else KillTimer(u.hwnd, TIMER_ANIM);
@@ -922,6 +935,18 @@ static bool OnKey(WPARAM vk, bool fromEdit) {
     bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
     int fk = KindOf(u.focus), fi = IdxOf(u.focus);
 
+    if (!g.agreed) {
+        if (vk == VK_TAB) { MoveFocus(shift ? -1 : 1); return true; }
+        if (vk == VK_LEFT || vk == VK_RIGHT) {
+            u.focusVisible = true;
+            SetFocusId(MakeId(KindOf(u.focus) == K_DISC_AGREE ? K_DISC_EXIT : K_DISC_AGREE));
+            return true;
+        }
+        if (vk == VK_SPACE || vk == VK_RETURN) { u.focusVisible = true; if (u.focus) Activate(u.focus); return true; }
+        float step = vk == VK_UP ? -40.0f : vk == VK_DOWN ? 40.0f : vk == VK_PRIOR ? -u.discViewH * 0.9f : vk == VK_NEXT ? u.discViewH * 0.9f : 0;
+        if (step != 0) { u.discScroll += step; if (u.discScroll < 0) u.discScroll = 0; Invalidate(); }
+        return true;   // Esc and shortcuts do nothing here
+    }
     if (u.dialog) {
         if (vk == VK_ESCAPE) { DialogResult(0); return true; }
         if (vk == VK_TAB) { MoveFocus(shift ? -1 : 1); return true; }
@@ -1250,6 +1275,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: {
         float d = -(float)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 48.0f;
         if (u.dialog) return 0;
+        if (!g.agreed) { u.discScroll += d; if (u.discScroll < 0) u.discScroll = 0; Invalidate(); return 0; }
         if (u.pickerOpen) {
             float maxS = u.pickContentH - u.pickViewH;
             if (maxS < 0) maxS = 0;
@@ -1412,7 +1438,9 @@ void UiShow() {
     ShowWindow(u.hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(u.hwnd);
     SetFocus(u.hwnd);
-    if (g.askElevateOnShow && !g.elevated) {
+    u.discScroll = 0;
+    if (!g.agreed) u.focus = MakeId(K_DISC_AGREE);
+    else if (g.askElevateOnShow && !g.elevated) {
         g.askElevateOnShow = false;
         OpenDialog(DLG_ELEVATE);
     }

@@ -1,5 +1,14 @@
 # Clear Memory
 
+#### The problem
+
+Windows 10 (and 11) is great at memory management, except when it's not. For example, in my main workstation, I run 64GB RAM. As such, Windows caches a lot of data, and after a few days of running, it's not uncommon for it to be using 50GB of RAM with very few programs running. Windows 11 is better than Windows 10 used to be in this regard, but it's still hot garbage.
+
+This becomes a problem as Windows will often start freezing momentarily.
+
+#### The solution
+An open source project that runs on any Windows PC from Windows 7 or later (tested on W11) that can be set to clear the memory on a timer or according to free memory. You can also clear them manually using a button inside the application.
+
 A small Windows tray utility (ChronSyn) that frees memory by clearing:
 
 1. Process working sets
@@ -10,6 +19,10 @@ A small Windows tray utility (ChronSyn) that frees memory by clearing:
 Single portable `.exe` with no installer. Written in C++ with Win32 + Direct2D/DirectWrite, so no runtime needed (i.e. no need for dotnet or similar).
 
 Tested on Windows 11 x64, but targets Windows 7 to Windows 11, x64 and x86 and should work on them too.
+
+#### Usage
+This program runs as a desktop app and can be minimized to the notification area. The checkbox controls enabling and disabling the auto-clear functionality. A CLI version is also included with v2.
+
 
 ## What it clears
 
@@ -23,6 +36,8 @@ The steps run in this order, because each one feeds the next.
 | **Standby list** | Cached data (recently used files and pages) that no process is using. Windows serves reads from it instead of the disk and hands it out instantly when memory is needed. | All cached data is moved to the free list. Anything that was cached has to be read from disk again the next time it's needed, so apps and files can load more slowly until the cache refills. |
 
 Standby memory already counts as **Available**, so clearing it raises *Free* memory but not *Available*. Clearing working sets is what lowers *In use*; flushing the modified list lowers *Modified*.
+
+**SSD-friendly mode** skips Working sets and Modified page list, the two steps that lead to pagefile writes, and clears only the standby lists, which writes nothing. In use doesn't go down in this mode; cached memory is freed instead. Turn it on from the "Before you start" page, in Settings › What to clear, or with `--ssd-friendly` in the CLI.
 
 All four steps need administrator rights.
 
@@ -98,10 +113,10 @@ In `src/version.h`, keep the three numbers and the string in step (e.g. `2`, `0`
 
 ## Using it
 
-- Starts in the notification area. Click the tray icon to open the window; right-click for the menu.
+- Every time it starts, it shows the disclaimer (see below); choose **I agree** to continue or **Exit** to quit. It then runs in the notification area. Click the tray icon to open the window; right-click for the menu.
 - Opened without administrator rights (needed to clear memory), it asks whether to restart as admin, with a "Don't ask again" option. **Settings › Launch as administrator** sets this to Ask, Always (go straight to the UAC prompt) or Never. Without admin rights it runs in monitoring-only mode, with **Restart as admin** available.
 - **Clear now** runs the selected steps on a background thread; the window shows each step's progress and the taskbar button fills while it runs.
-- Settings: timer and low-memory triggers (each on/off independently, with a cooldown), which steps to run, process exclusions (type a name or pick from running processes), notifications, theme, start with Windows, settings location (AppData or portable), export/import.
+- Settings: timer and low-memory triggers (each on/off independently, with a cooldown), which steps to run (or SSD-friendly mode), process exclusions (type a name or pick from running processes), notifications, theme, start with Windows, settings location (AppData or portable), export/import.
 - The close button asks whether to minimize to the notification area or exit, with a "Remember my choice" option. **Settings › Close button** sets this to Ask, Tray or Exit. Esc always hides the window to the tray; the tray menu always has Exit.
 
 ### Start with Windows
@@ -123,6 +138,8 @@ In `src/version.h`, keep the three numbers and the string in step (e.g. `2`, `0`
 | `--clear` | Clear now (passes to the running copy if there is one) |
 | `--toggle-pause` | Pause/resume automatic clearing |
 | `--no-elevate` | Don't ask for admin rights on launch |
+| `--wait <pid>` | Internal: wait for the copy with that process ID to exit (used when restarting as admin) |
+| `--accepted` | Internal: carries over an accepted disclaimer when restarting as admin; only honoured together with `--wait` from a running copy of the same exe |
 
 The taskbar jump list also offers **Clear now** and **Pause or resume automatic clearing**.
 
@@ -132,16 +149,46 @@ The taskbar jump list also offers **Clear now** and **Pause or resume automatic 
 It never shows a UAC prompt: run it from an elevated terminal (or a task set to run with highest privileges).
 
 ```
-ClearMemoryCLI clear                         clear once, then exit
-ClearMemoryCLI clear --steps ws,standby      only some steps (ws, modified, p0, standby, all)
-ClearMemoryCLI watch --every 30m             clear every 30 minutes until Ctrl+C
-ClearMemoryCLI watch --below 20 --cooldown 10m
-                                             clear when available memory drops below 20%
-ClearMemoryCLI status --json                 memory figures as JSON
-ClearMemoryCLI help                          all options
+ClearMemoryCLI clear --agree-disclaimer
+    clear once, then exit
+ClearMemoryCLI clear --agree-disclaimer --steps ws,standby
+    only some steps (ws, modified, p0, standby, all)
+ClearMemoryCLI watch --agree-disclaimer --every 30m
+    clear every 30 minutes until Ctrl+C
+ClearMemoryCLI watch --agree-disclaimer --below 20 --cooldown 10m
+    clear when available memory drops below 20%
+ClearMemoryCLI status --json
+    memory figures as JSON
+ClearMemoryCLI disclaimer
+    show the disclaimer
+ClearMemoryCLI help
+    all options
 ```
 
-Other options: `--exclude game.exe,obs64.exe`, `--force` (ignore exclusions), `--json`, `--quiet`.
+| Command | What it does |
+|---|---|
+| `clear` | Clear memory once, then exit. Needs `--agree-disclaimer` and admin rights. |
+| `watch` | Clear on a timer and/or when memory runs low, until Ctrl+C. Needs `--agree-disclaimer` and admin rights. |
+| `status` | Show memory usage. |
+| `disclaimer` | Show the disclaimer. |
+| `help` (or `--help`, `-h`, `/?`) | Show all commands and options. |
+| `version` (or `--version`) | Show the version number. |
+
+| Option | Used with | What it does |
+|---|---|---|
+| `--agree-disclaimer` | `clear`, `watch` | Accept the disclaimer. Required to clear. |
+| `--steps <list>` | `clear`, `watch` | Steps to run, comma-separated: `ws`, `modified`, `p0`, `standby`, or `all`. |
+| `--ssd-friendly` | `clear`, `watch` | Skip working sets and the modified list, so nothing is written to the pagefile. |
+| `--exclude <list>` | `clear`, `watch` | Extra process names that block clearing, e.g. `game.exe,obs64.exe`. Added to the app's exclusions. |
+| `--force` | `clear`, `watch` | Clear even if an excluded process is running. |
+| `--every <time>` | `watch` | Clear on a timer, e.g. `90s`, `30m`, `2h` (minimum 10s; a plain number means minutes). `off` turns it off. |
+| `--below <percent>` | `watch` | Clear when available memory drops below this percentage (1–95). `off` turns it off. |
+| `--cooldown <time>` | `watch` | Minimum time between low-memory clears (default `10m`). |
+| `--allow-concurrent` | `watch` | Run even if the Clear Memory app or another `watch` is running. |
+| `--config <file>` | all | Read settings from this file. |
+| `--no-config` | all | Ignore the app's settings file. |
+| `--json` | all | Machine-readable output, one JSON object per line. |
+| `--quiet` (or `-q`) | all | Print only errors. |
 
 **Settings:** by default the CLI reads the app's settings file (same locations as the app) for its steps, exclusions, timer, low-memory threshold and cooldown, if the file exists. Options on the command line override it. `--no-config` ignores the file; `--config <file>` uses a specific one.
 
@@ -156,6 +203,7 @@ Other options: `--exclude game.exe,obs64.exe`, `--force` (ignore exclusions), `-
 | 4 | One or more steps failed |
 | 5 | `watch` refused: the app or another watch is running |
 | 6 | Settings file could not be read |
+| 7 | Disclaimer not accepted (add `--agree-disclaimer`) |
 
 ## Project layout
 
@@ -174,3 +222,23 @@ tools\
 
 - Clearing the standby list drops Windows' file cache, so apps may load a little slower afterwards while the cache refills.
 - Not code-signed, so Windows SmartScreen may warn the first time it runs.
+
+
+#### DISCLAIMER
+
+The app shows this disclaimer every time it starts, and it can't be used until you choose **I agree**. `ClearMemoryCLI` needs `--agree-disclaimer` to `clear` or `watch` (see the text with `ClearMemoryCLI disclaimer`).
+
+**How clearing uses your drive**
+Clearing the modified page list writes data that is waiting in memory to your drive, mostly to the pagefile. Clearing working sets moves more data onto that list, so it leads to more writes. Clearing the standby list writes nothing, but data it held has to be read from the drive again when it is next needed.
+
+**SSD wear**
+SSDs are rated for a limited amount of data written over their life, shown as TBW (terabytes written). A typical 1 TB drive is rated at around 600 TBW, so a clear that writes 15 GB uses about 0.0025% of it. Frequent clearing adds up. To keep writes low, turn on SSD-friendly mode (in Settings, or `--ssd-friendly` in the CLI), clear less often, or use the low-memory trigger instead of a timer.
+
+**Performance**
+After a clear, apps and files can load more slowly until Windows rebuilds its cache.
+
+**No warranty**
+Clear Memory is provided "as is", without warranty of any kind. It may contain errors and may not meet your requirements. You use it at your own risk and are responsible for your system and data, including backups. ChronSyn is not liable for any damage, data loss or other loss resulting from its use.
+
+
+<img src="./docs/built_with_resentment.png" />

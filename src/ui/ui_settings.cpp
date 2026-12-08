@@ -1,6 +1,7 @@
 // Settings page and the running-process picker.
 #include "ui_internal.h"
 #include "../settings.h"
+#include "../disclaimer.h"
 #include <math.h>
 
 namespace {
@@ -260,8 +261,15 @@ float SettingsLayout(float width, bool draw) {
     // ---- What to clear
     y = GroupTitle(y, L"What to clear", false);
     BeginGroup(y, false);
-    y += SwitchRow(y, TG_WS, s.ops[STEP_WS], L"Working sets", L"Trims memory held by running apps. They page it back in as needed.", true, false);
-    y += SwitchRow(y, TG_MOD, s.ops[STEP_MOD], L"Modified page list", L"Writes changed pages to disk, then frees them.", false, false);
+    y += SwitchRow(y, TG_SSD, s.ssdFriendly, SSD_MODE_LABEL, SSD_MODE_HELP, true, false);
+    {
+        bool ssd = s.ssdFriendly;
+        const wchar_t* off = L"Off in SSD-friendly mode.";
+        y += SwitchRow(y, TG_WS, s.ops[STEP_WS] && !ssd, L"Working sets",
+                       ssd ? off : L"Trims memory held by running apps. They page it back in as needed.", false, ssd);
+        y += SwitchRow(y, TG_MOD, s.ops[STEP_MOD] && !ssd, L"Modified page list",
+                       ssd ? off : L"Writes changed pages to disk, then frees them.", false, ssd);
+    }
     y += SwitchRow(y, TG_P0, s.ops[STEP_P0], L"Priority 0 standby list", L"Drops the lowest-priority cached data first.", false, false);
     y += SwitchRow(y, TG_SB, s.ops[STEP_SB], L"Standby list", L"Drops all cached data. Apps may open a little slower afterwards.", false, false);
     if (!AnyOpEnabled()) {
@@ -618,4 +626,87 @@ void DrawDialog(RectF body) {
     Button(R(bx, y - 2, pw, 32), MakeId(K_DLG_PRIMARY), primary, -1, BTN_PRIMARY, false, false, nullptr);
     Button(R(bx - 8 - qw, y - 2, qw, 32), MakeId(K_DLG_SECONDARY), secondary, -1, BTN_SECONDARY, false, false, nullptr);
     u.gfx.PopOpacity();
+}
+
+// ---------------------------------------------------------------- disclaimer (shown at every start)
+// Lays out the text and the SSD-friendly switch; returns the content height.
+static float DisclaimerContent(float x0, float y0, float cw) {
+    const ThemeColors& t = u.tc;
+    const int n = (int)(sizeof(kDisclaimer) / sizeof(kDisclaimer[0]));
+    float y = y0;
+    for (int i = 0; i < n; i++) {
+        DText(kDisclaimer[i].heading, R(x0, y, cw, 20), TS_BODY_STRONG, C(t.text), 0);
+        y += 24;
+        float th = u.gfx.Measure(kDisclaimer[i].text, TS_BODY, cw, TF_WRAP).h;
+        DText(kDisclaimer[i].text, R(x0, y, cw, th + 2), TS_BODY, C(t.text_2), TF_WRAP);
+        y += th + 12;
+        if (i == 1) {
+            // SSD-friendly mode, right under "SSD wear"
+            float tw = cw - 16 - SwitchWidth() - 12 - 12;
+            float hh = u.gfx.Measure(SSD_MODE_HELP, TS_CAPTION, tw, TF_WRAP).h;
+            float rh = 20 + hh + 24;
+            RectF row = R(x0, y, cw, rh);
+            DFillRR(row, 8, C(t.surface));
+            DStroke(row, 8, C(t.border), u.gfx.Hair());
+            DText(SSD_MODE_LABEL, R(x0 + 16, y + 12, tw, 20), TS_BODY_STRONG, C(t.text), 0);
+            DText(SSD_MODE_HELP, R(x0 + 16, y + 32, tw, hh + 2), TS_CAPTION, C(t.text_3), TF_WRAP);
+            Switch(x0 + cw - 12, y + rh / 2, TG_SSD, g.set.ssdFriendly, false);
+            y += rh + 12;
+        }
+        y += 8;
+    }
+    float ah = u.gfx.Measure(DISCLAIMER_ACCEPT, TS_CAPTION, cw, TF_WRAP).h;
+    DText(DISCLAIMER_ACCEPT, R(x0, y, cw, ah + 2), TS_CAPTION, C(t.text_3), TF_WRAP);
+    y += ah + 16;
+    return y - y0;
+}
+
+void DrawDisclaimer(RectF body) {
+    const ThemeColors& t = u.tc;
+    const float footH = 56;
+    float x0 = 16, cw = u.W - 32;
+
+    // Header
+    u.gfx.Icon(IC_INFO, x0, body.y + 10, 20, C(t.accent));
+    u.gfx.Text(DISCLAIMER_TITLE, R(x0 + 28, body.y + 4, cw - 28, 32), TS_TITLE, C(t.text), TF_VCENTER);
+    u.discViewTop = body.y + 48;
+    u.discViewH = u.H - footH - u.discViewTop;
+
+    // Measure, clamp the scroll position, then draw.
+    bool saved = u.measuring;
+    u.measuring = true;
+    u.discContentH = DisclaimerContent(x0, 0, cw);
+    u.measuring = saved;
+    float maxS = u.discContentH - u.discViewH;
+    if (maxS < 0) maxS = 0;
+    if (u.discScroll > maxS) u.discScroll = maxS;
+
+    u.gfx.PushClip(R(0, u.discViewTop, u.W, u.discViewH));
+    u.gfx.Translate(0, -u.discScroll);
+    u.oy = -u.discScroll;
+    u.hitClipOn = true;
+    u.hitClip = R(0, u.discViewTop, u.W, u.discViewH);
+    DisclaimerContent(x0, u.discViewTop, cw);
+    u.hitClipOn = false;
+    u.oy = 0;
+    u.gfx.Translate(0, u.discScroll);
+    u.gfx.PopClip();
+    if (u.discScroll > 0) u.gfx.Fill(R(0, u.discViewTop - u.gfx.Hair(), u.W, u.gfx.Hair()), C(t.border));
+    if (maxS > 0) {
+        float track = u.discViewH, thumb = track * track / u.discContentH;
+        if (thumb < 24) thumb = 24;
+        float ty = u.discViewTop + (u.discScroll / maxS) * (track - thumb);
+        u.gfx.FillRR(R(u.W - 10, ty + 2, 4, thumb - 4), 2, Alpha(C(t.text_3), 0.45f));
+    }
+
+    // Footer with the two choices
+    float fy = u.H - footH;
+    u.gfx.Fill(R(0, fy, u.W, footH), C(t.bg));
+    u.gfx.Fill(R(0, fy, u.W, u.gfx.Hair()), C(t.border));
+    float aw = ButtonWidth(L"I agree", -1, false, false), ew = ButtonWidth(L"Exit", -1, false, false);
+    if (aw < 96) aw = 96;
+    if (ew < 80) ew = 80;
+    float by = u.gfx.Snap(fy + (footH - 32) / 2);
+    Button(R(u.W - 16 - aw, by, aw, 32), MakeId(K_DISC_AGREE), L"I agree", -1, BTN_PRIMARY, false, false, nullptr);
+    Button(R(u.W - 16 - aw - 8 - ew, by, ew, 32), MakeId(K_DISC_EXIT), L"Exit", -1, BTN_SECONDARY, false, false, nullptr);
 }
