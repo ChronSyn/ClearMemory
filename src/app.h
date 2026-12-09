@@ -96,11 +96,18 @@ struct MemStats {
 };
 
 // ---------------------------------------------------------------- history
-enum { HISTORY_LEN = 3600, MAX_MARKS = 64 };
-struct ClearMark { ULONGLONG sample; float freedGB; };
+// One sample a second for the last hour, plus one-minute averages for the last 24 hours.
+enum { HISTORY_LEN = 3600, MINUTE_LEN = 1440, MAX_MARKS = 256, GRAPH_RANGES = 7 };
+struct ClearMark { ULONGLONG tick; float freedGB; };
 struct History {
     float u[HISTORY_LEN], s[HISTORY_LEN], m[HISTORY_LEN];
     ULONGLONG count;             // samples taken so far; newest is count-1
+    ULONGLONG lastTick;          // GetTickCount64 of the newest sample
+    float mu[MINUTE_LEN], ms[MINUTE_LEN], mm[MINUTE_LEN];
+    ULONGLONG minuteCount;       // minute averages so far; newest is minuteCount-1
+    ULONGLONG lastMinuteTick;    // tick at the end of the newest minute
+    double accU, accS, accM;     // the minute being collected
+    int accN;
     ClearMark marks[MAX_MARKS];
     int markCount;
 };
@@ -126,7 +133,8 @@ struct Settings {
     bool notifyClear;
     bool notifySkip;
     bool paused;
-    int range;              // graph range 0..3
+    int range;              // graph range 0..GRAPH_RANGES-1 (1m, 5m, 15m, 1h, 6h, 12h, 24h)
+    bool smoothGraph;       // sample and redraw the graph 10 times a second while the window is open
     int elevateMode;        // ElevateMode: launching without admin rights
     int closeAction;        // CloseAction: the window's close button
     int exCount;

@@ -4,17 +4,21 @@
 
 namespace {
 
-const int RANGE_STEP[4] = { 1, 5, 15, 60 };
-const wchar_t* const RANGE_LABELS[4] = { L"1m", L"5m", L"15m", L"1h" };
-const wchar_t* const RANGE_AXIS[4][3] = {
-    { L"\x2212" L"60 s", L"\x2212" L"30 s", L"Now" },
-    { L"\x2212" L"5 min", L"\x2212" L"2.5 min", L"Now" },
-    { L"\x2212" L"15 min", L"\x2212" L"7.5 min", L"Now" },
-    { L"\x2212" L"60 min", L"\x2212" L"30 min", L"Now" },
+// Graph ranges: span in seconds and axis labels (oldest, middle).
+const int RANGE_SPAN[GRAPH_RANGES] = { 60, 300, 900, 3600, 21600, 43200, 86400 };
+const wchar_t* const RANGE_AXIS[GRAPH_RANGES][2] = {
+    { L"\x2212" L"60 s", L"\x2212" L"30 s" },
+    { L"\x2212" L"5 min", L"\x2212" L"2.5 min" },
+    { L"\x2212" L"15 min", L"\x2212" L"7.5 min" },
+    { L"\x2212" L"60 min", L"\x2212" L"30 min" },
+    { L"\x2212" L"6 h", L"\x2212" L"3 h" },
+    { L"\x2212" L"12 h", L"\x2212" L"6 h" },
+    { L"\x2212" L"24 h", L"\x2212" L"12 h" },
 };
-const wchar_t* const RANGE_TIPS[4] = { L"Last minute", L"Last 5 minutes", L"Last 15 minutes", L"Last hour" };
 
-struct GPoint { float u, s, m; bool ok; };
+// A graph point; t is how many seconds ago it was measured.
+struct GPoint { float u, s, m; float t; };
+enum { MAX_POINTS = FINE_LEN + 160 };
 
 // ---------------------------------------------------------------- banner
 float Banner(float x, float y, float w) {
@@ -93,41 +97,112 @@ bool SampleAt(ULONGLONG k, float* uu, float* ss, float* mm) {
     return true;
 }
 
-void ComputePoints(GPoint* pts, int step, long long bcur) {
+bool MinuteAt(ULONGLONG k, float* uu, float* ss, float* mm) {
     const History& h = g.hist;
-    long long T = (long long)h.count - 1;
-    for (int i = 0; i < 60; i++) {
-        long long b = bcur - 59 + i;
-        pts[i].ok = false;
-        if (b < 0) continue;
-        long long k0 = b * step, k1 = k0 + step - 1;
-        if (k1 > T) k1 = T;
-        double su = 0, ss = 0, sm = 0;
-        int n = 0;
-        for (long long k = k0; k <= k1; k++) {
-            float a, bb, c;
-            if (SampleAt((ULONGLONG)k, &a, &bb, &c)) { su += a; ss += bb; sm += c; n++; }
-        }
-        if (n) { pts[i].u = (float)(su / n); pts[i].s = (float)(ss / n); pts[i].m = (float)(sm / n); pts[i].ok = true; }
-    }
+    if (k >= h.minuteCount) return false;
+    ULONGLONG oldest = h.minuteCount > MINUTE_LEN ? h.minuteCount - MINUTE_LEN : 0;
+    if (k < oldest) return false;
+    int i = (int)(k % MINUTE_LEN);
+    *uu = h.mu[i]; *ss = h.ms[i]; *mm = h.mm[i];
+    return true;
 }
 
-ID2D1PathGeometry* SeriesPath(const GPoint* pts, int which, float pw, float padT, float ph, float ymax, bool area) {
+void AddPoint(GPoint* pts, int* n, float uu, float ss, float mm, float t) {
+    if (*n >= MAX_POINTS) return;
+    // Keep points in time order (oldest first) and skip anything not newer than the last one.
+    if (*n > 0 && t >= pts[*n - 1].t) return;
+    GPoint& p = pts[(*n)++];
+    p.u = uu; p.s = ss; p.m = mm; p.t = t;
+}
+
+// Collects the points to draw for a range, oldest first, positioned by time.
+int BuildPoints(GPoint* pts, int range, ULONGLONG now) {
+    const History& h = g.hist;
+    int n = 0;
+    float span = (float)RANGE_SPAN[range];
+    // The 100 ms samples (smooth graph) cover the recent part; find where they start.
+    float fineOldest = 1e9f;
+    int fineStart = (u.fineHead - u.fineCount + FINE_LEN) % FINE_LEN;
+    if (u.fineCount >= 2) fineOldest = (float)(now - u.fine[fineStart].tick) / 1000.0f;
+    bool useFine = range == 0 && u.fineCount >= 2;
+
+    if (h.count == 0) return 0;
+    float sinceLast = (float)(now - h.lastTick) / 1000.0f;
+    long long T = (long long)h.count - 1;
+
+    if (RANGE_SPAN[range] <= 3600) {
+        // Buckets of 1-second samples, aligned to absolute time so they don't jitter.
+        int step = RANGE_SPAN[range] / 60;
+        long long bcur = T / step;
+        for (long long b = bcur - 61; b <= bcur; b++) {
+            if (b < 0) continue;
+            long long k0 = b * step, k1 = k0 + step - 1;
+            if (k1 > T) k1 = T;
+            double su = 0, ss = 0, sm = 0;
+            int c = 0;
+            for (long long k = k0; k <= k1; k++) {
+                float a, bb, cc;
+                if (SampleAt((ULONGLONG)k, &a, &bb, &cc)) { su += a; ss += bb; sm += cc; c++; }
+            }
+            if (!c) continue;
+            float t = (float)(T - k1) + sinceLast;
+            if (useFine && t <= fineOldest + 0.05f) break;   // the 100 ms samples take over from here
+            if (t > span + step) continue;
+            AddPoint(pts, &n, (float)(su / c), (float)(ss / c), (float)(sm / c), t);
+        }
+    } else {
+        // Buckets of 1-minute averages, then the seconds of the minute in progress.
+        int stepMin = RANGE_SPAN[range] / 3600;
+        if (h.minuteCount > 0) {
+            long long M = (long long)h.minuteCount - 1;
+            float sinceMinute = (float)(now - h.lastMinuteTick) / 1000.0f;
+            long long bcur = M / stepMin;
+            for (long long b = bcur - 61; b <= bcur; b++) {
+                if (b < 0) continue;
+                long long m0 = b * stepMin, m1 = m0 + stepMin - 1;
+                if (m1 > M) m1 = M;
+                double su = 0, ss = 0, sm = 0;
+                int c = 0;
+                for (long long k = m0; k <= m1; k++) {
+                    float a, bb, cc;
+                    if (MinuteAt((ULONGLONG)k, &a, &bb, &cc)) { su += a; ss += bb; sm += cc; c++; }
+                }
+                if (!c) continue;
+                float t = (float)(M - m1) * 60.0f + sinceMinute;
+                if (t > span + stepMin * 60) continue;
+                AddPoint(pts, &n, (float)(su / c), (float)(ss / c), (float)(sm / c), t);
+            }
+        }
+        for (long long k = T - h.accN + 1; k <= T; k++) {
+            float a, bb, cc;
+            if (k >= 0 && SampleAt((ULONGLONG)k, &a, &bb, &cc)) AddPoint(pts, &n, a, bb, cc, (float)(T - k) + sinceLast);
+        }
+    }
+
+    // Recent 100 ms samples: all of them on the 1-minute range, otherwise just the newest as a live end point.
+    if (u.fineCount >= 1) {
+        int first = useFine ? 0 : u.fineCount - 1;
+        for (int i = first; i < u.fineCount; i++) {
+            const FineSample& f = u.fine[(fineStart + i) % FINE_LEN];
+            AddPoint(pts, &n, f.u, f.s, f.m, (float)(now - f.tick) / 1000.0f);
+        }
+    }
+    return n;
+}
+
+ID2D1PathGeometry* SeriesPath(const GPoint* pts, int n, int which, float pw, float span, float padT, float ph, float ymax, bool area) {
     ID2D1PathGeometry* geo = u.gfx.NewPath();
     if (!geo) return nullptr;
     ID2D1GeometrySink* sink = nullptr;
     if (FAILED(geo->Open(&sink))) { geo->Release(); return nullptr; }
-    bool started = false;
-    float firstX = 0, lastX = 0;
-    float base = padT + ph;
-    for (int i = 0; i < 60; i++) {
-        if (!pts[i].ok) continue;
+    float base = padT + ph, lastX = 0;
+    for (int i = 0; i < n; i++) {
         float v = which == 0 ? pts[i].u : which == 1 ? pts[i].s : pts[i].m;
-        float x = i / 59.0f * pw;
+        float x = pw * (1 - pts[i].t / span);
         float y = padT + ph * (1 - v / ymax);
         if (y < padT) y = padT;
         D2D1_POINT_2F p = { x, y };
-        if (!started) {
+        if (i == 0) {
             if (area) {
                 D2D1_POINT_2F b0 = { x, base };
                 sink->BeginFigure(b0, D2D1_FIGURE_BEGIN_FILLED);
@@ -135,14 +210,12 @@ ID2D1PathGeometry* SeriesPath(const GPoint* pts, int which, float pw, float padT
             } else {
                 sink->BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
             }
-            started = true;
-            firstX = x;
         } else {
             sink->AddLine(p);
         }
         lastX = x;
     }
-    if (started) {
+    if (n > 0) {
         if (area) {
             D2D1_POINT_2F b1 = { lastX, base };
             sink->AddLine(b1);
@@ -151,10 +224,17 @@ ID2D1PathGeometry* SeriesPath(const GPoint* pts, int which, float pw, float padT
             sink->EndFigure(D2D1_FIGURE_END_OPEN);
         }
     }
-    (void)firstX;
     sink->Close();
     sink->Release();
     return geo;
+}
+
+void FormatAgoShort(float t, wchar_t* out, int cap) {
+    int s = (int)(t + 0.5f);
+    if (s < 1) lstrcpynW(out, L"now", cap);
+    else if (s < 60) Fmt(out, cap, L"%d s ago", s);
+    else if (s < 3600) Fmt(out, cap, L"%d min ago", (s + 30) / 60);
+    else Fmt(out, cap, L"%d h %d min ago", s / 3600, (s % 3600) / 60);
 }
 
 void Swatch(float x, float y, int which) {
@@ -172,10 +252,14 @@ void Swatch(float x, float y, int which) {
 void Chart(RectF r) {
     const ThemeColors& t = u.tc;
     int range = g.set.range;
-    int step = RANGE_STEP[range];
+    float span = (float)RANGE_SPAN[range];
     const float padR = 34, padT = 10, padB = 20;
     float pw = r.w - padR, ph = r.h - padT - padB;
     if (pw < 40 || ph < 20) return;
+
+    ULONGLONG now = GetTickCount64();
+    static GPoint pts[MAX_POINTS];
+    int n = u.measuring ? 0 : BuildPoints(pts, range, now);
 
     // Focus and hover region is the plot.
     AddHit(R(r.x, r.y, r.w, r.h), MakeId(K_GRAPH), 4, false, nullptr, g.hist.count >= 2);
@@ -199,55 +283,47 @@ void Chart(RectF r) {
     }
     u.gfx.Text(RANGE_AXIS[range][0], R(0, r.h - 16, 80, 16), TS_MICRO, C(t.text_3), TF_VCENTER);
     u.gfx.Text(RANGE_AXIS[range][1], R(pw / 2 - 40, r.h - 16, 80, 16), TS_MICRO, C(t.text_3), TF_VCENTER | TF_CENTER);
-    u.gfx.Text(RANGE_AXIS[range][2], R(pw - 80, r.h - 16, 80, 16), TS_MICRO, C(t.text_3), TF_VCENTER | TF_RIGHT);
+    u.gfx.Text(L"Now", R(pw - 80, r.h - 16, 80, 16), TS_MICRO, C(t.text_3), TF_VCENTER | TF_RIGHT);
 
-    long long T = (long long)g.hist.count - 1;
-    long long bcur = T >= 0 ? T / step : 0;
-    GPoint pts[60];
-    int valid = 0;
-    if (T >= 0) {
-        ComputePoints(pts, step, bcur);
-        for (int i = 0; i < 60; i++) if (pts[i].ok) valid++;
-    }
-    if (valid < 2) {
+    if (n < 2) {
         float cx = pw / 2, cy = padT + ph / 2;
         u.gfx.Icon(IC_CHART, cx - 10, cy - 34, 20, C(t.text_3));
         u.gfx.Text(L"Collecting data", R(0, cy - 10, pw, 20), TS_BODY_STRONG, C(t.text_2), TF_CENTER | TF_VCENTER);
-        u.gfx.Text(L"The graph fills in as memory is sampled, once a second.", R(8, cy + 10, pw - 16, 32), TS_CAPTION, C(t.text_3), TF_CENTER | TF_WRAP);
+        u.gfx.Text(L"The graph fills in as memory is sampled.", R(8, cy + 10, pw - 16, 32), TS_CAPTION, C(t.text_3), TF_CENTER | TF_WRAP);
         u.gfx.Translate(-r.x, -r.y);
         return;
     }
 
-    // Slide left by one point when a new bucket starts.
-    if ((ULONGLONG)bcur != u.lastBucket) {
-        if ((ULONGLONG)bcur == u.lastBucket + 1) u.slideStart = u.now;
-        u.lastBucket = (ULONGLONG)bcur;
-    }
-    float dx = pw / 59.0f;
-    float shift = u.slideStart > 0 ? dx * (1 - EaseOut(AnimT(u.slideStart, 0.2))) : 0;
-
     u.gfx.PushClip(R(0, 0, pw + 1, padT + ph + 1));
-    u.gfx.Translate(shift, 0);
-    ID2D1PathGeometry* area = SeriesPath(pts, 0, pw, padT, ph, ymax, true);
-    ID2D1PathGeometry* lu = SeriesPath(pts, 0, pw, padT, ph, ymax, false);
-    ID2D1PathGeometry* ls = SeriesPath(pts, 1, pw, padT, ph, ymax, false);
-    ID2D1PathGeometry* lm = SeriesPath(pts, 2, pw, padT, ph, ymax, false);
+    ID2D1PathGeometry* area = SeriesPath(pts, n, 0, pw, span, padT, ph, ymax, true);
+    ID2D1PathGeometry* lu = SeriesPath(pts, n, 0, pw, span, padT, ph, ymax, false);
+    ID2D1PathGeometry* ls = SeriesPath(pts, n, 1, pw, span, padT, ph, ymax, false);
+    ID2D1PathGeometry* lm = SeriesPath(pts, n, 2, pw, span, padT, ph, ymax, false);
     if (area) { u.gfx.FillGeometry(area, C(t.series_inuse_fill)); area->Release(); }
     if (ls) { u.gfx.StrokeGeometry(ls, C(t.series_standby), 1.5f, u.gfx.dashStandby); ls->Release(); }
     if (lm) { u.gfx.StrokeGeometry(lm, C(t.series_modified), 2.0f, u.gfx.dotModified); lm->Release(); }
     if (lu) { u.gfx.StrokeGeometry(lu, C(t.series_inuse), 1.5f, u.gfx.round); lu->Release(); }
 
+    // Hovered point: the one nearest the pointer (or the keyboard position).
+    int hp = -1;
+    if (u.graphHoverF >= 0) {
+        float want = span * (1 - u.graphHoverF);
+        float best = 1e9f;
+        for (int i = 0; i < n; i++) {
+            if (pts[i].t > span) continue;
+            float d = fabsf(pts[i].t - want);
+            if (d < best) { best = d; hp = i; }
+        }
+    }
+    float hx = hp >= 0 ? pw * (1 - pts[hp].t / span) : -1;
+
     // Clear markers
-    long long start = (bcur - 59) * step;
     int hoverMark = -1;
     for (int i = 0; i < g.hist.markCount; i++) {
         const ClearMark& mk = g.hist.marks[i];
-        long long s = (long long)mk.sample;
-        if (s < start - step / 2 || s > T) continue;
-        float pos = (float)(((double)s / step) - (double)(bcur - 59)) / 59.0f * pw;
-        if (pos < 0) pos = 0;
-        if (pos > pw) pos = pw;
-        float cx = u.gfx.Snap(pos) + 0.5f;
+        float mt = (float)(now - mk.tick) / 1000.0f;
+        if (mt > span || mk.tick > now) continue;
+        float cx = u.gfx.Snap(pw * (1 - mt / span)) + 0.5f;
         u.gfx.Line(cx, padT, cx, padT + ph, C(t.text_3), 1, u.gfx.dash2);
         ID2D1PathGeometry* tri = u.gfx.NewPath();
         if (tri) {
@@ -264,18 +340,14 @@ void Chart(RectF r) {
             u.gfx.FillGeometry(tri, C(t.text_2));
             tri->Release();
         }
-        if (u.graphHover >= 0) {
-            long long hb = bcur - 59 + u.graphHover;
-            if (s / step == hb || (s / step == hb + 1 && u.graphHover == 59)) hoverMark = i;
-        }
+        if (hp >= 0 && fabsf(cx - hx) <= pw / 60.0f) hoverMark = i;
     }
-    u.gfx.Translate(-shift, 0);
     u.gfx.PopClip();
 
     // Crosshair and readout
-    if (u.graphHover >= 0 && pts[u.graphHover].ok) {
-        const GPoint& p = pts[u.graphHover];
-        float hx = u.gfx.Snap(u.graphHover / 59.0f * pw) + 0.5f;
+    if (hp >= 0) {
+        const GPoint& p = pts[hp];
+        hx = u.gfx.Snap(hx) + 0.5f;
         u.gfx.Line(hx, padT, hx, padT + ph, C(t.text_2), 1);
         float vals[3] = { p.s, p.m, p.u };
         uint32_t cols[3] = { t.series_standby, t.series_modified, t.series_inuse };
@@ -284,20 +356,14 @@ void Chart(RectF r) {
             u.gfx.FillCircle(hx, yy, 3, C(t.surface));
             u.gfx.StrokeCircle(hx, yy, 3, C(cols[i]), 1.5f);
         }
-        long long b = bcur - 59 + u.graphHover;
-        long long endSample = (b + 1) * step - 1;
-        if (endSample > T) endSample = T;
-        long long agoS = T - endSample;
-        wchar_t clock[16], when[64];
-        FormatClock(0, clock, 16, true);
+        wchar_t clock[16], ago[40], when[64];
         {
-            // clock of that sample: now minus agoS seconds
             FILETIME ft;
             GetSystemTimeAsFileTime(&ft);
             ULARGE_INTEGER q;
             q.LowPart = ft.dwLowDateTime;
             q.HighPart = ft.dwHighDateTime;
-            q.QuadPart -= (ULONGLONG)agoS * 10000000ULL;
+            q.QuadPart -= (ULONGLONG)(p.t * 10000000.0);
             ft.dwLowDateTime = q.LowPart;
             ft.dwHighDateTime = q.HighPart;
             FILETIME lft;
@@ -306,11 +372,12 @@ void Chart(RectF r) {
             FileTimeToSystemTime(&lft, &st);
             Fmt(clock, 16, L"%02d:%02d:%02d", st.wHour, st.wMinute, st.wSecond);
         }
-        if (agoS == 0) Fmt(when, 64, L"%s \x00B7 now", clock);
-        else if (agoS < 60) Fmt(when, 64, L"%s \x00B7 %d s ago", clock, (int)agoS);
-        else Fmt(when, 64, L"%s \x00B7 %d min ago", clock, (int)((agoS + 30) / 60));
+        FormatAgoShort(p.t, ago, 40);
+        Fmt(when, 64, L"%s \x00B7 %s", clock, ago);
 
         float tw = 164;
+        TextSize ws = u.gfx.Measure(when, TS_CAPTION);
+        if (ws.w + 20 > tw) tw = ceilf(ws.w) + 20;
         float th = 8 + 16 + 2 + 3 * 18 + 8;
         wchar_t freed[64] = L"";
         if (hoverMark >= 0) {
@@ -350,18 +417,37 @@ void Chart(RectF r) {
     u.gfx.Translate(-r.x, -r.y);
 }
 
+float RangeButtonWidth() {
+    float w = 0;
+    for (int i = 0; i < GRAPH_RANGES; i++) {
+        float m = u.gfx.Measure(kRangeNames[i], TS_CAPTION_STRONG).w;
+        if (m > w) w = m;
+    }
+    return ceilf(w) + 10 + 6 + 12 + 8;
+}
+
 void GraphCard(RectF r) {
     const ThemeColors& t = u.tc;
     DFillRR(r, 8, C(t.surface));
     DStroke(r, 8, C(t.border), u.gfx.Hair());
     float x = r.x + 12, w = r.w - 24, y = r.y + 12;
     DText(L"Usage over time", R(x, y, w, 28), TS_SUBTITLE, C(t.text), TF_VCENTER);
-    float sw = SegWidth(RANGE_LABELS, 4, true);
-    Segmented(R(x + w - sw, y, sw, 28), K_RANGE, RANGE_LABELS, 4, g.set.range, true, false);
-    for (int i = 0; i < 4 && !u.measuring; i++) {
-        // tooltips for range segments
-        for (int h = u.hitCount - 1; h >= 0; h--) if (u.hits[h].id == MakeId(K_RANGE, i)) { u.hits[h].tip = RANGE_TIPS[i]; break; }
+
+    // Range dropdown button
+    float bw = RangeButtonWidth();
+    RectF b = R(x + w - bw, y, bw, 28);
+    int id = MakeId(K_RANGE_BTN);
+    AddHit(b, id, 6, false, L"Graph range", true);
+    u.rangeBtn = R(b.x + u.ox, b.y + u.oy, b.w, b.h);
+    if (!u.measuring) {
+        float hv = HoverT(id);
+        bool down = (u.pressed == id && u.hover == id) || u.rangeOpen;
+        u.gfx.FillRR(b, 6, down ? C(t.surface_3) : Lerp(C(t.surface), C(t.surface_2), hv));
+        u.gfx.StrokeRR(b, 6, C(t.control_border), u.gfx.Hair());
+        u.gfx.Text(kRangeNames[g.set.range], R(b.x + 10, b.y, bw - 10 - 22, 28), TS_CAPTION_STRONG, C(t.text), TF_VCENTER);
+        u.gfx.Icon(u.rangeOpen ? IC_CHEVRON_UP : IC_CHEVRON_DOWN, b.r() - 8 - 12, b.y + 8, 12, C(t.text_2));
     }
+
     float chartY = y + 28 + 8;
     float chartH = r.b() - 12 - 16 - 8 - chartY;
     Chart(R(x, chartY, w, chartH));
@@ -558,6 +644,40 @@ void Footer(RectF r) {
 }
 
 } // namespace
+
+const wchar_t* const kRangeNames[GRAPH_RANGES] = {
+    L"1 minute", L"5 minutes", L"15 minutes", L"1 hour", L"6 hours", L"12 hours", L"24 hours"
+};
+
+// The range dropdown's list, drawn over everything below the title bar.
+void DrawRangeMenu() {
+    const ThemeColors& t = u.tc;
+    float k = EaseOut(AnimT(u.rangeAnimStart, 0.12));
+    AddHit(R(0, 0, u.W, u.H), MakeId(K_RANGE_DISMISS), 0, false, nullptr, false);
+    const float itemH = 28, pad = 4;
+    float w = u.rangeBtn.w + 24;
+    if (w < 140) w = 140;
+    float h = GRAPH_RANGES * itemH + pad * 2;
+    float x = u.rangeBtn.r() - w;
+    float y = u.rangeBtn.b() + 4;
+    if (y + h > u.H - 8) y = u.rangeBtn.y - 4 - h;   // open upwards if there's no room below
+    if (x < 8) x = 8;
+    RectF m = R(u.gfx.Snap(x), u.gfx.Snap(y + 4 * (1 - k)), w, h);
+    u.gfx.PushOpacity(k);
+    u.gfx.Shadow(m, 6, 24, 8, Alpha(C(0x10161CFF), g.lightTheme ? 0.14f : 0.45f));
+    u.gfx.FillRR(m, 6, C(t.surface));
+    u.gfx.StrokeRR(m, 6, C(t.border), u.gfx.Hair());
+    AddHit(m, MakeId(K_BLOCK), 6, false, nullptr, false);
+    for (int i = 0; i < GRAPH_RANGES; i++) {
+        RectF it = R(m.x + pad, m.y + pad + i * itemH, w - pad * 2, itemH);
+        AddHit(it, MakeId(K_RANGE_ITEM, i), 4, false, nullptr, false);
+        bool sel = i == g.set.range;
+        if (i == u.rangeHot) u.gfx.FillRR(it, 4, C(t.surface_2));
+        if (sel) u.gfx.Icon(IC_CHECK, it.x + 8, it.y + 8, 12, C(t.accent));
+        u.gfx.Text(kRangeNames[i], R(it.x + 28, it.y, it.w - 36, itemH), sel ? TS_BODY_STRONG : TS_BODY, C(t.text), TF_VCENTER);
+    }
+    u.gfx.PopOpacity();
+}
 
 void DrawMain(RectF body) {
     const ThemeColors& t = u.tc;

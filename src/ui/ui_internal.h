@@ -27,13 +27,15 @@ enum Kind {
     // disclaimer
     K_DISC_AGREE, K_DISC_EXIT, K_DISC_VIEW, K_DISC_CLOSE,
     K_EX_BROWSE,
+    // graph range dropdown
+    K_RANGE_BTN, K_RANGE_ITEM, K_RANGE_DISMISS,
 };
 enum DialogKind { DLG_NONE, DLG_ELEVATE, DLG_CLOSE };
 inline int MakeId(int kind, int idx = 0) { return (kind << 16) | (idx & 0xFFFF); }
 inline int KindOf(int id) { return id >> 16; }
 inline int IdxOf(int id) { return id & 0xFFFF; }
 
-enum Toggle { TG_STARTUP, TG_TIMER, TG_THR, TG_WS, TG_MOD, TG_P0, TG_SB, TG_NCLEAR, TG_NSKIP, TG_SSD, TG_COUNT };
+enum Toggle { TG_STARTUP, TG_TIMER, TG_THR, TG_WS, TG_MOD, TG_P0, TG_SB, TG_NCLEAR, TG_NSKIP, TG_SSD, TG_SMOOTH, TG_COUNT };
 enum NumField { NUM_TIMER, NUM_COOLDOWN, NUM_COUNT };
 
 struct Hit {
@@ -47,7 +49,10 @@ struct Hit {
     const wchar_t* tip;
 };
 
-enum { MAX_HITS = 256, MAX_FOCUS = 128 };
+enum { MAX_HITS = 256, MAX_FOCUS = 128, FINE_LEN = 640 };
+
+// 100 ms samples for the smooth graph (kept only while the window is open).
+struct FineSample { ULONGLONG tick; float u, s, m; };
 
 struct Ui {
     HWND hwnd;
@@ -88,9 +93,13 @@ struct Ui {
     float scrollGrab;
 
     bool details;
-    int graphHover;          // -1 none, else 0..59
-    ULONGLONG lastBucket;
-    double slideStart;
+    float graphHoverF;       // hovered position across the plot, 0..1; -1 none
+    bool rangeOpen;          // range dropdown
+    int rangeHot;
+    double rangeAnimStart;
+    RectF rangeBtn;          // window coordinates of the dropdown button
+    FineSample fine[FINE_LEN];
+    int fineCount, fineHead; // ring buffer: fineHead is the next slot
 
     bool pickerOpen;
     double pickerAnimStart;
@@ -174,6 +183,8 @@ void DrawSettings(RectF body);
 void DrawPicker(RectF body);
 void DrawDialog(RectF body);
 void DrawDisclaimer(RectF body);
+void DrawRangeMenu();
+extern const wchar_t* const kRangeNames[GRAPH_RANGES];
 void OpenDialog(int kind);
 void DialogResult(int choice);   // 1 primary, 2 secondary, 0 cancel
 float SettingsLayout(float width, bool draw);   // returns content height

@@ -161,6 +161,9 @@ float SettingsLayout(float width, bool draw) {
         Segmented(R(X1 - 12 - sw, y + 10, sw, 32), K_THEME, themes, 3, s.theme, false, false);
         y += 52;
     }
+    Separator(y);
+    y += SwitchRow(y, TG_SMOOTH, s.smoothGraph, L"Smooth graph",
+                   L"Updates the graph 10 times a second while the window is open. Turn off to use less CPU.", true, false);
     {   // Launch as administrator / closing the window
         static const wchar_t* const elev[3] = { L"Ask", L"Always", L"Never" };
         static const wchar_t* const close[3] = { L"Ask", L"Tray", L"Exit" };
