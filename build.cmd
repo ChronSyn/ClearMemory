@@ -121,7 +121,7 @@ set "RC=%PFX%windres"
 set "OBJ=build\mingw-%ARCH%-%CONFIG%"
 if not exist "%OBJ%" mkdir "%OBJ%"
 if not exist "dist\%ARCH%" mkdir "dist\%ARCH%"
-set "FLAGS=-std=c++17 -municode -mwindows -static -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-missing-field-initializers"
+set "FLAGS=-std=c++17 -municode -mwindows -static -fno-exceptions -fno-rtti -ffunction-sections -Wall -Wno-unused-parameter -Wno-missing-field-initializers"
 if /i "%CONFIG%"=="debug" (set "FLAGS=%FLAGS% -O0 -g") else (set "FLAGS=%FLAGS% -Os -s -DNDEBUG")
 echo.
 echo === MinGW %ARCH% %CONFIG% (%CXX%) ===

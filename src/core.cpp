@@ -179,6 +179,21 @@ void PushSample() {
     h.s[i] = (float)g.mem.standbyGB;
     h.m[i] = (float)g.mem.modifiedGB;
     h.count++;
+    h.lastTick = GetTickCount64();
+    // One-minute averages for the longer graph ranges.
+    h.accU += g.mem.inUseGB;
+    h.accS += g.mem.standbyGB;
+    h.accM += g.mem.modifiedGB;
+    if (++h.accN == 60) {
+        int j = (int)(h.minuteCount % MINUTE_LEN);
+        h.mu[j] = (float)(h.accU / 60);
+        h.ms[j] = (float)(h.accS / 60);
+        h.mm[j] = (float)(h.accM / 60);
+        h.minuteCount++;
+        h.lastMinuteTick = h.lastTick;
+        h.accU = h.accS = h.accM = 0;
+        h.accN = 0;
+    }
 }
 
 void AddMark(double freed) {
@@ -188,7 +203,7 @@ void AddMark(double freed) {
         memmove(h.marks, h.marks + 1, sizeof(ClearMark) * (MAX_MARKS - 1));
         h.markCount--;
     }
-    h.marks[h.markCount].sample = h.count - 1;
+    h.marks[h.markCount].tick = GetTickCount64();
     h.marks[h.markCount].freedGB = (float)freed;
     h.markCount++;
 }

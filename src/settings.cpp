@@ -62,6 +62,7 @@ void SettingsDefaults(Settings* s) {
     s->notifySkip = true;
     s->paused = false;
     s->range = 1;
+    s->smoothGraph = true;
     s->winW = 420;
     s->winH = 560;
 }
@@ -74,7 +75,7 @@ void SettingsClampAll(Settings* s) {
     s->timerVal = Clamp(s->timerVal, 1, s->timerUnit ? 24 : 720);
     s->thr = Clamp(s->thr, 5, 50);
     s->cooldown = Clamp(s->cooldown, 1, 120);
-    s->range = Clamp(s->range, 0, 3);
+    s->range = Clamp(s->range, 0, GRAPH_RANGES - 1);
     s->elevateMode = Clamp(s->elevateMode, 0, 2);
     s->closeAction = Clamp(s->closeAction, 0, 2);
     s->exCount = Clamp(s->exCount, 0, MAX_EXCLUSIONS);
@@ -104,6 +105,7 @@ static void ReadFrom(Settings* s, const wchar_t* file) {
     s->notifySkip = GetInt(file, L"NotifyWhenSkipped", s->notifySkip) != 0;
     s->paused = GetInt(file, L"Paused", s->paused) != 0;
     s->range = GetInt(file, L"GraphRange", s->range);
+    s->smoothGraph = GetInt(file, L"SmoothGraph", s->smoothGraph) != 0;
     s->elevateMode = GetInt(file, L"LaunchAsAdmin", s->elevateMode);
     s->closeAction = GetInt(file, L"CloseButton", s->closeAction);
     s->winValid = GetInt(file, L"WindowSaved", 0) != 0;
@@ -150,6 +152,7 @@ static bool WriteTo(const Settings* s, const wchar_t* file) {
     PutInt(file, L"NotifyWhenSkipped", s->notifySkip);
     PutInt(file, L"Paused", s->paused);
     PutInt(file, L"GraphRange", s->range);
+    PutInt(file, L"SmoothGraph", s->smoothGraph);
     PutInt(file, L"LaunchAsAdmin", s->elevateMode);
     PutInt(file, L"CloseButton", s->closeAction);
     PutInt(file, L"WindowSaved", s->winValid);

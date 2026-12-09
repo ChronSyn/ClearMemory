@@ -2,6 +2,7 @@
 #include "ui_internal.h"
 #include "../settings.h"
 #include "../system.h"
+#include "../memory.h"
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <shobjidl.h>
@@ -14,7 +15,9 @@
 Ui u;
 
 namespace {
-enum { TIMER_ANIM = 1, WM_EDIT_KEY = WM_APP + 50 };
+enum { TIMER_ANIM = 1, TIMER_GRAPH = 2, WM_EDIT_KEY = WM_APP + 50 };
+MemReader gUiReader;
+bool gGraphTimer;
 const float TITLE_H = 32;
 const float RESIZE_BAND = 6;
 
@@ -359,7 +362,7 @@ void SetFocusId(int id) {
     if (id == MakeId(K_EX_INPUT) && u.exEdit) SetFocus(u.exEdit);
     else if (id == MakeId(K_PICK_FILTER) && u.pickEdit) SetFocus(u.pickEdit);
     else if (GetFocus() != u.hwnd && u.hwnd) SetFocus(u.hwnd);
-    if (KindOf(id) != K_GRAPH) u.graphHover = (u.graphHover >= 0 && u.mouseIn) ? u.graphHover : -1;
+    if (KindOf(id) != K_GRAPH && !u.mouseIn) u.graphHoverF = -1;
     // Keep the focused row visible in the picker list.
     if (u.pickerOpen && KindOf(id) == K_PICK_ROW) {
         RectF fr;
@@ -397,6 +400,7 @@ void SetFocusId(int id) {
 
 // ---------------------------------------------------------------- actions
 void OpenSettings(int anchor) {
+    u.rangeOpen = false;
     if (u.view != 1) {
         u.view = 1;
         u.viewDir = 1;
@@ -546,6 +550,7 @@ static void DoToggle(int tg) {
     case TG_NCLEAR: s.notifyClear = !s.notifyClear; break;
     case TG_NSKIP: s.notifySkip = !s.notifySkip; break;
     case TG_SSD: s.ssdFriendly = !s.ssdFriendly; break;
+    case TG_SMOOTH: s.smoothGraph = !s.smoothGraph; break;
     }
     OnSettingChanged();
 }
@@ -581,7 +586,18 @@ void Activate(int id) {
     case K_MIN: ShowWindow(u.hwnd, SW_MINIMIZE); break;
     case K_CLOSE: UiRequestClose(); break;
     case K_CLEAR: if (ClearEnabled()) StartClear(SRC_MANUAL, false); break;
-    case K_RANGE: g.set.range = i; u.graphHover = u.graphHover >= 0 ? 59 : -1; u.slideStart = 0; OnSettingChanged(); break;
+    case K_RANGE_BTN:
+        u.rangeOpen = !u.rangeOpen;
+        u.rangeHot = g.set.range;
+        u.rangeAnimStart = NowSec();
+        u.focus = id;
+        break;
+    case K_RANGE_ITEM:
+        if (i >= 0 && i < GRAPH_RANGES) { g.set.range = i; OnSettingChanged(); }
+        u.rangeOpen = false;
+        u.focus = MakeId(K_RANGE_BTN);
+        break;
+    case K_RANGE_DISMISS: u.rangeOpen = false; break;
     case K_DETAILS: u.details = !u.details; if (u.details) u.mainScroll = 100000; Invalidate(); break;
     case K_RETRY: StartClear(SRC_MANUAL, false); break;
     case K_FORCE: StartClear(SRC_MANUAL, true); break;
@@ -910,6 +926,8 @@ static void Render() {
         u.gfx.PopOpacity();
         u.exEditVisible = false;
     }
+    if (u.rangeOpen && u.view == 0 && g.agreed && !u.discView && !transitioning) DrawRangeMenu();
+    else u.rangeOpen = false;
     u.collectFocus = !u.dialog;
     if (u.pickerOpen) DrawPicker(body);
     u.collectFocus = true;
@@ -929,6 +947,13 @@ static void Render() {
     PlaceEdit(u.pickEdit, u.pickEditVisible && !u.dialog, u.pickEditRect);
     if (u.animating) SetTimer(u.hwnd, TIMER_ANIM, 16, nullptr);
     else KillTimer(u.hwnd, TIMER_ANIM);
+    // Smooth graph: sample and redraw 10 times a second, only while the main view is on screen.
+    bool wantGraph = g.set.smoothGraph && g.agreed && !u.discView && u.view == 0 && IsWindowVisible(u.hwnd) && !IsIconic(u.hwnd);
+    if (wantGraph != gGraphTimer) {
+        if (wantGraph) SetTimer(u.hwnd, TIMER_GRAPH, 100, nullptr);
+        else { KillTimer(u.hwnd, TIMER_GRAPH); u.fineCount = u.fineHead = 0; }
+        gGraphTimer = wantGraph;
+    }
 }
 
 // ---------------------------------------------------------------- input
@@ -1004,12 +1029,25 @@ static bool OnKey(WPARAM vk, bool fromEdit) {
         if (vk == VK_SPACE || vk == VK_RETURN) { u.focusVisible = true; if (u.focus) Activate(u.focus); return true; }
         return true;
     }
+    if (u.rangeOpen) {
+        int h = u.rangeHot;
+        if (vk == VK_UP) h = h > 0 ? h - 1 : 0;
+        else if (vk == VK_DOWN) h = h < GRAPH_RANGES - 1 ? h + 1 : GRAPH_RANGES - 1;
+        else if (vk == VK_HOME) h = 0;
+        else if (vk == VK_END) h = GRAPH_RANGES - 1;
+        else if (vk == VK_RETURN || vk == VK_SPACE) { u.focusVisible = true; Activate(MakeId(K_RANGE_ITEM, h)); return true; }
+        else if (vk == VK_ESCAPE || vk == VK_TAB) { u.rangeOpen = false; Invalidate(); return true; }
+        u.rangeHot = h;
+        Invalidate();
+        return true;
+    }
     if (vk == VK_RETURN && ctrl) { if (ClearEnabled()) StartClear(SRC_MANUAL, false); return true; }
     if (vk == VK_OEM_COMMA && ctrl) { if (!u.pickerOpen) OpenSettings(0); return true; }
     if (vk == VK_LEFT && alt) { if (u.view == 1 && !u.pickerOpen) CloseSettings(); return true; }
     if (vk == VK_ESCAPE) {
         if (u.numEditing >= 0) { u.numEditing = -1; Invalidate(); return true; }
-        if (fk == K_GRAPH && u.graphHover >= 0) { u.graphHover = -1; Invalidate(); return true; }
+        if (u.rangeOpen) { u.rangeOpen = false; Invalidate(); return true; }
+        if (fk == K_GRAPH && u.graphHoverF >= 0) { u.graphHoverF = -1; Invalidate(); return true; }
         if (u.pickerOpen) ClosePicker();
         else if (u.view == 1) CloseSettings();
         else UiClose();
@@ -1074,16 +1112,19 @@ static bool OnKey(WPARAM vk, bool fromEdit) {
             return true;
         }
         case K_GRAPH: {
-            int h = u.graphHover < 0 ? 59 : u.graphHover;
+            float h = u.graphHoverF < 0 ? 1.0f : u.graphHoverF;
             if (vk == VK_HOME) h = 0;
-            else if (vk == VK_END) h = 59;
-            else h += d * (shift ? 10 : 1);
+            else if (vk == VK_END) h = 1;
+            else h += d * (shift ? 10.0f : 1.0f) / 60.0f;
             if (h < 0) h = 0;
-            if (h > 59) h = 59;
-            u.graphHover = h;
+            if (h > 1) h = 1;
+            u.graphHoverF = h;
             Invalidate();
             return true;
         }
+        case K_RANGE_BTN:
+            if (vk == VK_DOWN || vk == VK_UP) { Activate(u.focus); return true; }
+            break;
         }
         if (u.view == 1 && !u.pickerOpen && (vk == VK_UP || vk == VK_DOWN)) { ScrollTo(u.scroll + (vk == VK_UP ? -40.0f : 40.0f)); return true; }
     }
@@ -1214,6 +1255,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER:
         if (wp == TIMER_ANIM) Render();
+        else if (wp == TIMER_GRAPH) {
+            MemStats m;
+            if (MemQuery(&gUiReader, &m)) {
+                FineSample& f = u.fine[u.fineHead];
+                f.tick = GetTickCount64();
+                f.u = (float)m.inUseGB;
+                f.s = (float)m.standbyGB;
+                f.m = (float)m.modifiedGB;
+                u.fineHead = (u.fineHead + 1) % FINE_LEN;
+                if (u.fineCount < FINE_LEN) u.fineCount++;
+            }
+            if (!u.animating) Render();
+        }
         return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return TRUE; }
@@ -1241,21 +1295,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (id != u.hover) SetHover(id);
         if (h && KindOf(h->id) == K_GRAPH) {
             float pw = h->r.w - 34;
-            int gi = (int)floorf((x - h->r.x) / pw * 59 + 0.5f);
-            if (gi < 0) gi = 0;
-            if (gi > 59) gi = 59;
-            if (gi != u.graphHover) { u.graphHover = gi; Invalidate(); }
-        } else if (u.graphHover >= 0 && KindOf(u.focus) != K_GRAPH) {
-            u.graphHover = -1;
+            float f = (x - h->r.x) / pw;
+            if (f < 0) f = 0;
+            if (f > 1) f = 1;
+            if (f != u.graphHoverF) { u.graphHoverF = f; Invalidate(); }
+        } else if (u.graphHoverF >= 0 && KindOf(u.focus) != K_GRAPH) {
+            u.graphHoverF = -1;
             Invalidate();
         }
+        if (u.rangeOpen && h && KindOf(h->id) == K_RANGE_ITEM && IdxOf(h->id) != u.rangeHot) { u.rangeHot = IdxOf(h->id); Invalidate(); }
         if (u.hover && FindHit(u.hover) && FindHit(u.hover)->tip) Invalidate();
         return 0;
     }
     case WM_MOUSELEAVE:
         u.mouseIn = false;
         SetHover(0);
-        if (KindOf(u.focus) != K_GRAPH) u.graphHover = -1;
+        if (KindOf(u.focus) != K_GRAPH) u.graphHoverF = -1;
         Invalidate();
         return 0;
     case WM_LBUTTONDOWN: {
@@ -1374,6 +1429,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         SavePlacement();
         KillTimer(hwnd, TIMER_ANIM);
+        KillTimer(hwnd, TIMER_GRAPH);
+        gGraphTimer = false;
+        MemReaderFree(&gUiReader);
         if (u.taskbar) { u.taskbar->Release(); u.taskbar = nullptr; }
         u.gfx.DiscardDevice();
         u.hwnd = nullptr;
@@ -1428,7 +1486,11 @@ void UiShow() {
     u.viewAnimStart = 0;
     u.pickerOpen = false;
     u.numEditing = -1;
-    u.graphHover = -1;
+    u.graphHoverF = -1;
+    u.rangeOpen = false;
+    u.fineCount = u.fineHead = 0;
+    MemReaderFree(&gUiReader);
+    MemReaderInit(&gUiReader);
     u.focus = MakeId(K_CLEAR);
     u.focusVisible = false;
     u.toast[0] = 0;
