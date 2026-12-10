@@ -100,12 +100,16 @@ struct MemStats {
 enum { HISTORY_LEN = 3600, MINUTE_LEN = 1440, MAX_MARKS = 256, GRAPH_RANGES = 7 };
 struct ClearMark { ULONGLONG tick; float freedGB; };
 struct History {
+    // Times are GetTickCount64 values, which keep counting while the PC sleeps,
+    // so the graph can place samples correctly and show gaps where none were taken.
     float u[HISTORY_LEN], s[HISTORY_LEN], m[HISTORY_LEN];
+    ULONGLONG tk[HISTORY_LEN];   // when each sample was taken
     ULONGLONG count;             // samples taken so far; newest is count-1
-    ULONGLONG lastTick;          // GetTickCount64 of the newest sample
+    ULONGLONG lastTick;          // time of the newest sample
     float mu[MINUTE_LEN], ms[MINUTE_LEN], mm[MINUTE_LEN];
+    ULONGLONG mtk[MINUTE_LEN];   // time of the last sample in each minute average
     ULONGLONG minuteCount;       // minute averages so far; newest is minuteCount-1
-    ULONGLONG lastMinuteTick;    // tick at the end of the newest minute
+    ULONGLONG lastMinuteTick;    // time of the last sample in the newest minute
     double accU, accS, accM;     // the minute being collected
     int accN;
     ClearMark marks[MAX_MARKS];
