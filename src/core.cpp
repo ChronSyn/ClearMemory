@@ -172,28 +172,36 @@ void ShowTrayMenu(int x, int y) {
 }
 
 // ---------------------------------------------------------------- sampling and triggers
+void FlushMinute(History& h) {
+    if (h.accN <= 0) return;
+    int j = (int)(h.minuteCount % MINUTE_LEN);
+    h.mu[j] = (float)(h.accU / h.accN);
+    h.ms[j] = (float)(h.accS / h.accN);
+    h.mm[j] = (float)(h.accM / h.accN);
+    h.mtk[j] = h.lastTick;
+    h.minuteCount++;
+    h.lastMinuteTick = h.lastTick;
+    h.accU = h.accS = h.accM = 0;
+    h.accN = 0;
+}
+
 void PushSample() {
     History& h = g.hist;
+    ULONGLONG now = GetTickCount64();
+    // After a gap (sleep), close the minute in progress so it isn't averaged with what comes after.
+    if (h.count > 0 && now - h.lastTick > 5000) FlushMinute(h);
     int i = (int)(h.count % HISTORY_LEN);
     h.u[i] = (float)g.mem.inUseGB;
     h.s[i] = (float)g.mem.standbyGB;
     h.m[i] = (float)g.mem.modifiedGB;
+    h.tk[i] = now;
     h.count++;
-    h.lastTick = GetTickCount64();
+    h.lastTick = now;
     // One-minute averages for the longer graph ranges.
     h.accU += g.mem.inUseGB;
     h.accS += g.mem.standbyGB;
     h.accM += g.mem.modifiedGB;
-    if (++h.accN == 60) {
-        int j = (int)(h.minuteCount % MINUTE_LEN);
-        h.mu[j] = (float)(h.accU / 60);
-        h.ms[j] = (float)(h.accS / 60);
-        h.mm[j] = (float)(h.accM / 60);
-        h.minuteCount++;
-        h.lastMinuteTick = h.lastTick;
-        h.accU = h.accS = h.accM = 0;
-        h.accN = 0;
-    }
+    if (++h.accN == 60) FlushMinute(h);
 }
 
 void AddMark(double freed) {

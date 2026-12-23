@@ -598,6 +598,9 @@ void Activate(int id) {
         u.focus = MakeId(K_RANGE_BTN);
         break;
     case K_RANGE_DISMISS: u.rangeOpen = false; break;
+    case K_TITLE_STAT:
+        if (i >= 0 && i < TITLE_STATS) { g.set.title[i] = !g.set.title[i]; u.focus = id; OnSettingChanged(); }
+        break;
     case K_DETAILS: u.details = !u.details; if (u.details) u.mainScroll = 100000; Invalidate(); break;
     case K_RETRY: StartClear(SRC_MANUAL, false); break;
     case K_FORCE: StartClear(SRC_MANUAL, true); break;
@@ -689,6 +692,7 @@ void Activate(int id) {
         return;
     case K_DISC_AGREE:
         OnDisclaimerAccepted();
+        UpdateTitle();
         u.focus = MakeId(K_CLEAR);
         u.focusVisible = false;
         u.viewAnimStart = NowSec();
@@ -810,6 +814,38 @@ static void PlaceEdit(HWND e, bool visible, RectF r) {
 }
 
 // ---------------------------------------------------------------- rendering
+// The chosen figures, e.g. "39% used \x00B7 38.1 GB free". Empty when none are chosen.
+// "Free" here is the Available figure: memory Windows can hand to apps straight away.
+static void BuildTitleStats(wchar_t* out, int cap) {
+    out[0] = 0;
+    if (!g.agreed || !g.mem.valid || g.mem.totalGB <= 0) return;
+    const double vals[2] = { g.mem.inUseGB, g.mem.availGB };
+    const wchar_t* const names[2] = { L"used", L"free" };
+    wchar_t part[2][64];
+    for (int i = 0; i < 2; i++) {
+        part[i][0] = 0;
+        bool pct = g.set.title[i * 2], gb = g.set.title[i * 2 + 1];
+        int p = (int)(vals[i] / g.mem.totalGB * 100 + 0.5);
+        wchar_t v[32];
+        FormatGB(vals[i], v, 32);
+        if (pct && gb) Fmt(part[i], 64, L"%d%% (%s) %s", p, v, names[i]);
+        else if (pct) Fmt(part[i], 64, L"%d%% %s", p, names[i]);
+        else if (gb) Fmt(part[i], 64, L"%s %s", v, names[i]);
+    }
+    Fmt(out, cap, L"%s%s%s", part[0], part[0][0] && part[1][0] ? L" \x00B7 " : L"", part[1]);
+}
+
+void UpdateTitle() {
+    if (!u.hwnd) return;
+    wchar_t stats[128], title[160], cur[160];
+    BuildTitleStats(stats, 128);
+    // Figures first: taskbar labels are cut off on the right.
+    if (stats[0]) Fmt(title, 160, L"%s - %s", stats, APP_NAME);
+    else lstrcpynW(title, APP_NAME, 160);
+    GetWindowTextW(u.hwnd, cur, 160);
+    if (lstrcmpW(cur, title) != 0) SetWindowTextW(u.hwnd, title);
+}
+
 static void DrawTitleBar() {
     const ThemeColors& t = u.tc;
     // App mark: the 16 px app icon drawn as vectors.
@@ -817,7 +853,20 @@ static void DrawTitleBar() {
     u.gfx.FillRR(R(ax, ay, 16, 16), 3, C(0x0E8A7EFF));
     u.gfx.FillRR(R(ax + 3, ay + 3, 10, 10), 1, C(0xFFFFFFFF));
     u.gfx.FillRR(R(ax + 5, ay + 8, 6, 3), 0.5f, C(0x0B7A6FFF));
-    u.gfx.Text(APP_NAME, R(36, 0, 200, TITLE_H), TS_CAPTION, C(t.text_2), TF_VCENTER);
+    {
+        // Name, then the figures. The name gives way first when there isn't room for both.
+        float room = u.W - 36 - 46 * 2 - 32 - 8;
+        wchar_t stats[128];
+        BuildTitleStats(stats, 128);
+        float nw = u.gfx.Measure(APP_NAME, TS_CAPTION).w;
+        float sw = stats[0] ? u.gfx.Measure(stats, TS_CAPTION, 10000, TF_TABULAR).w : 0;
+        float x0 = 36;
+        if (!stats[0] || nw + 12 + sw <= room) {
+            u.gfx.Text(APP_NAME, R(x0, 0, nw + 4, TITLE_H), TS_CAPTION, C(t.text_2), TF_VCENTER);
+            x0 += nw + 12;
+        }
+        if (stats[0]) u.gfx.Text(stats, R(x0, 0, 36 + room - x0, TITLE_H), TS_CAPTION, C(t.text), TF_VCENTER | TF_TABULAR | TF_ELLIPSIS);
+    }
 
     float x = u.W - 46;
     int id = MakeId(K_CLOSE);
@@ -1228,6 +1277,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         mm->ptMinTrackSize.y = (LONG)(520 * s);
         return 0;
     }
+    case WM_SETTEXT:
+        // Without desktop composition (Windows 7 Basic/Classic) the default handler paints a
+        // standard caption over ours. Hiding the window style for the call prevents that.
+        if (!u.composition && IsWindowVisible(hwnd)) {
+            LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, st & ~(LONG_PTR)WS_VISIBLE);
+            LRESULT r = DefWindowProcW(hwnd, msg, wp, lp);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, st);
+            return r;
+        }
+        break;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1537,6 +1597,7 @@ void UiShow() {
     }
     AllowMsg(u.hwnd, u.taskbarButtonCreated);
     ApplyDwm();
+    UpdateTitle();
     u.exEdit = MakeEdit(L"game.exe");
     u.pickEdit = MakeEdit(L"Filter by name");
     UpdateEditFont();
@@ -1573,6 +1634,7 @@ bool UiIsOpen() { return u.hwnd != nullptr; }
 HWND UiHwnd() { return u.hwnd; }
 
 void UiRefresh() {
+    UpdateTitle();   // also while minimised, so the taskbar label stays current
     if (u.hwnd && !IsIconic(u.hwnd)) Invalidate();
 }
 

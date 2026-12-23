@@ -4,6 +4,7 @@
 
 static const wchar_t* kSec = L"ClearMemory";
 static const wchar_t* kExSec = L"Exclusions";
+static const wchar_t* const kTitleKeys[TITLE_STATS] = { L"TitleUsedPercent", L"TitleUsedGB", L"TitleFreePercent", L"TitleFreeGB" };
 static wchar_t gPath[MAX_PATH];
 
 void SettingsAppDataPath(wchar_t* out, int cap) {
@@ -63,6 +64,8 @@ void SettingsDefaults(Settings* s) {
     s->paused = false;
     s->range = 1;
     s->smoothGraph = true;
+    s->title[TITLE_USED_PCT] = true;
+    s->title[TITLE_FREE_GB] = true;
     s->winW = 420;
     s->winH = 560;
 }
@@ -106,6 +109,7 @@ static void ReadFrom(Settings* s, const wchar_t* file) {
     s->paused = GetInt(file, L"Paused", s->paused) != 0;
     s->range = GetInt(file, L"GraphRange", s->range);
     s->smoothGraph = GetInt(file, L"SmoothGraph", s->smoothGraph) != 0;
+    for (int i = 0; i < TITLE_STATS; i++) s->title[i] = GetInt(file, kTitleKeys[i], s->title[i]) != 0;
     s->elevateMode = GetInt(file, L"LaunchAsAdmin", s->elevateMode);
     s->closeAction = GetInt(file, L"CloseButton", s->closeAction);
     s->winValid = GetInt(file, L"WindowSaved", 0) != 0;
@@ -153,6 +157,7 @@ static bool WriteTo(const Settings* s, const wchar_t* file) {
     PutInt(file, L"Paused", s->paused);
     PutInt(file, L"GraphRange", s->range);
     PutInt(file, L"SmoothGraph", s->smoothGraph);
+    for (int i = 0; i < TITLE_STATS; i++) PutInt(file, kTitleKeys[i], s->title[i]);
     PutInt(file, L"LaunchAsAdmin", s->elevateMode);
     PutInt(file, L"CloseButton", s->closeAction);
     PutInt(file, L"WindowSaved", s->winValid);

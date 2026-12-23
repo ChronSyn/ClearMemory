@@ -48,6 +48,23 @@ float LabelBlock(float x, float y, float w, const wchar_t* label, const wchar_t*
     return 20 + hh;
 }
 
+// A checkbox with its label, 24 high.
+void Checkbox(float x, float y, int id, const wchar_t* label, bool on) {
+    const ThemeColors& t = u.tc;
+    float lw = u.gfx.Measure(label, TS_BODY).w;
+    AddHit(R(x - 2, y, 18 + 10 + lw + 6, 24), id, 4, false, nullptr, true);
+    if (u.measuring) return;
+    RectF box = R(x, y + 3, 18, 18);
+    if (on) {
+        u.gfx.FillRR(box, 4, Lerp(C(t.accent), C(t.accent_hover), HoverT(id)));
+        u.gfx.Icon(IC_CHECK, box.x + 3, box.y + 3, 12, C(t.on_accent));
+    } else {
+        u.gfx.FillRR(box, 4, Lerp(C(t.surface), C(t.surface_2), HoverT(id)));
+        u.gfx.StrokeRR(box, 4, C(t.border_strong), 1);
+    }
+    u.gfx.Text(label, R(x + 28, y, lw + 4, 24), TS_BODY, C(t.text), TF_VCENTER);
+}
+
 float SwitchRow(float y, int tg, bool on, const wchar_t* label, const wchar_t* help, bool first, bool disabled) {
     float padL = 16, padR = 12;
     float w = X1 - X0 - padL - padR - SwitchWidth() - 12;
@@ -164,6 +181,18 @@ float SettingsLayout(float width, bool draw) {
     Separator(y);
     y += SwitchRow(y, TG_SMOOTH, s.smoothGraph, L"Smooth graph",
                    L"Updates the graph 10 times a second while the window is open. Turn off to use less CPU.", true, false);
+    {   // Title and taskbar text
+        Separator(y);
+        const wchar_t* help = L"Shown in the title bar, taskbar label and Alt+Tab. Free is the Available figure.";
+        static const wchar_t* const labels[TITLE_STATS] = { L"Used %", L"Used GB", L"Free %", L"Free GB" };
+        float w = cw - 28;
+        float bh = LabelBlock(X0 + 16, y + 10, w, L"Title and taskbar text", help, false, false);
+        float cy = y + 10 + bh + 8;
+        float col = w / 2;
+        for (int i = 0; i < TITLE_STATS; i++)
+            Checkbox(X0 + 16 + (i % 2) * col, cy + (i / 2) * 28, MakeId(K_TITLE_STAT, i), labels[i], s.title[i]);
+        y = cy + 2 * 28 + 8;
+    }
     {   // Launch as administrator / closing the window
         static const wchar_t* const elev[3] = { L"Ask", L"Always", L"Never" };
         static const wchar_t* const close[3] = { L"Ask", L"Tray", L"Exit" };
@@ -621,20 +650,7 @@ void DrawDialog(RectF body) {
 
     // Checkbox
     {
-        int id = MakeId(K_DLG_CHECK);
-        float cw2 = u.gfx.Measure(check, TS_BODY).w;
-        RectF hit = R(tx - 2, y, 18 + 10 + cw2 + 6, 24);
-        AddHit(hit, id, 4, false, nullptr, true);
-        RectF box = R(tx, y + 3, 18, 18);
-        float hv = HoverT(id);
-        if (u.dialogCheck) {
-            u.gfx.FillRR(box, 4, C(t.accent));
-            u.gfx.Icon(IC_CHECK, box.x + 3, box.y + 3, 12, C(t.on_accent));
-        } else {
-            u.gfx.FillRR(box, 4, Lerp(C(t.surface), C(t.surface_2), hv));
-            u.gfx.StrokeRR(box, 4, C(t.border_strong), 1);
-        }
-        u.gfx.Text(check, R(tx + 28, y, cw2 + 4, 24), TS_BODY, C(t.text), TF_VCENTER);
+        Checkbox(tx, y, MakeId(K_DLG_CHECK), check, u.dialogCheck);
         y += 24 + 16;
     }
 

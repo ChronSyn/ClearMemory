@@ -16,8 +16,8 @@ const wchar_t* const RANGE_AXIS[GRAPH_RANGES][2] = {
     { L"\x2212" L"24 h", L"\x2212" L"12 h" },
 };
 
-// A graph point; t is how many seconds ago it was measured.
-struct GPoint { float u, s, m; float t; };
+// A graph point; t is how many seconds ago it was measured. gap: no data between this and the previous point.
+struct GPoint { float u, s, m; float t; bool gap; };
 enum { MAX_POINTS = FINE_LEN + 160 };
 
 // ---------------------------------------------------------------- banner
@@ -87,97 +87,95 @@ void Stats(float x, float y, float w) {
 }
 
 // ---------------------------------------------------------------- graph
-bool SampleAt(ULONGLONG k, float* uu, float* ss, float* mm) {
-    const History& h = g.hist;
-    if (k >= h.count) return false;
-    ULONGLONG oldest = h.count > HISTORY_LEN ? h.count - HISTORY_LEN : 0;
-    if (k < oldest) return false;
-    int i = (int)(k % HISTORY_LEN);
-    *uu = h.u[i]; *ss = h.s[i]; *mm = h.m[i];
-    return true;
-}
-
-bool MinuteAt(ULONGLONG k, float* uu, float* ss, float* mm) {
-    const History& h = g.hist;
-    if (k >= h.minuteCount) return false;
-    ULONGLONG oldest = h.minuteCount > MINUTE_LEN ? h.minuteCount - MINUTE_LEN : 0;
-    if (k < oldest) return false;
-    int i = (int)(k % MINUTE_LEN);
-    *uu = h.mu[i]; *ss = h.ms[i]; *mm = h.mm[i];
-    return true;
-}
-
 void AddPoint(GPoint* pts, int* n, float uu, float ss, float mm, float t) {
     if (*n >= MAX_POINTS) return;
     // Keep points in time order (oldest first) and skip anything not newer than the last one.
     if (*n > 0 && t >= pts[*n - 1].t) return;
     GPoint& p = pts[(*n)++];
-    p.u = uu; p.s = ss; p.m = mm; p.t = t;
+    p.u = uu; p.s = ss; p.m = mm; p.t = t; p.gap = false;
 }
 
-// Collects the points to draw for a range, oldest first, positioned by time.
+// Groups samples into buckets of bucketMs by their timestamps. Fed newest first.
+struct Bucketer {
+    GPoint* out;      // newest first
+    int n, cap;
+    ULONGLONG bucketMs, key;
+    double su, ss, sm;
+    int c;
+    float t;          // age of the newest sample in the bucket
+    void Flush() {
+        if (c && n < cap) { GPoint& p = out[n++]; p.u = (float)(su / c); p.s = (float)(ss / c); p.m = (float)(sm / c); p.t = t; p.gap = false; }
+        c = 0; su = ss = sm = 0;
+    }
+    void Add(ULONGLONG tick, float uu, float s2, float mm, float age) {
+        ULONGLONG k = tick / bucketMs;
+        if (c && k != key) Flush();
+        if (!c) { key = k; t = age; }
+        su += uu; ss += s2; sm += mm; c++;
+    }
+};
+
+// Collects the points to draw for a range, oldest first, placed by the time each sample was taken.
 int BuildPoints(GPoint* pts, int range, ULONGLONG now) {
     const History& h = g.hist;
     int n = 0;
     float span = (float)RANGE_SPAN[range];
+    static GPoint rev[MAX_POINTS];   // newest first, before reversing
+    int rn = 0;
+
     // The 100 ms samples (smooth graph) cover the recent part; find where they start.
     float fineOldest = 1e9f;
     int fineStart = (u.fineHead - u.fineCount + FINE_LEN) % FINE_LEN;
     if (u.fineCount >= 2) fineOldest = (float)(now - u.fine[fineStart].tick) / 1000.0f;
     bool useFine = range == 0 && u.fineCount >= 2;
 
-    if (h.count == 0) return 0;
-    float sinceLast = (float)(now - h.lastTick) / 1000.0f;
     long long T = (long long)h.count - 1;
+    long long oldest = h.count > HISTORY_LEN ? (long long)(h.count - HISTORY_LEN) : 0;
+    Bucketer bk;
+    ZeroMemory(&bk, sizeof(bk));
+    bk.out = rev;
+    bk.cap = MAX_POINTS;
+    float bucketSec;
 
     if (RANGE_SPAN[range] <= 3600) {
-        // Buckets of 1-second samples, aligned to absolute time so they don't jitter.
+        // 1-second samples in buckets of span/60 seconds.
         int step = RANGE_SPAN[range] / 60;
-        long long bcur = T / step;
-        for (long long b = bcur - 61; b <= bcur; b++) {
-            if (b < 0) continue;
-            long long k0 = b * step, k1 = k0 + step - 1;
-            if (k1 > T) k1 = T;
-            double su = 0, ss = 0, sm = 0;
-            int c = 0;
-            for (long long k = k0; k <= k1; k++) {
-                float a, bb, cc;
-                if (SampleAt((ULONGLONG)k, &a, &bb, &cc)) { su += a; ss += bb; sm += cc; c++; }
-            }
-            if (!c) continue;
-            float t = (float)(T - k1) + sinceLast;
-            if (useFine && t <= fineOldest + 0.05f) break;   // the 100 ms samples take over from here
-            if (t > span + step) continue;
-            AddPoint(pts, &n, (float)(su / c), (float)(ss / c), (float)(sm / c), t);
+        bucketSec = (float)step;
+        bk.bucketMs = (ULONGLONG)step * 1000;
+        for (long long k = T; k >= oldest; k--) {
+            int i = (int)(k % HISTORY_LEN);
+            if (h.tk[i] > now) continue;
+            float age = (float)(now - h.tk[i]) / 1000.0f;
+            if (age > span + step) break;
+            if (useFine && age < fineOldest + 0.05f) continue;   // the 100 ms samples cover this part
+            bk.Add(h.tk[i], h.u[i], h.s[i], h.m[i], age);
         }
+        bk.Flush();
     } else {
-        // Buckets of 1-minute averages, then the seconds of the minute in progress.
+        // The seconds of the minute in progress, then 1-minute averages in buckets of span/60.
         int stepMin = RANGE_SPAN[range] / 3600;
-        if (h.minuteCount > 0) {
-            long long M = (long long)h.minuteCount - 1;
-            float sinceMinute = (float)(now - h.lastMinuteTick) / 1000.0f;
-            long long bcur = M / stepMin;
-            for (long long b = bcur - 61; b <= bcur; b++) {
-                if (b < 0) continue;
-                long long m0 = b * stepMin, m1 = m0 + stepMin - 1;
-                if (m1 > M) m1 = M;
-                double su = 0, ss = 0, sm = 0;
-                int c = 0;
-                for (long long k = m0; k <= m1; k++) {
-                    float a, bb, cc;
-                    if (MinuteAt((ULONGLONG)k, &a, &bb, &cc)) { su += a; ss += bb; sm += cc; c++; }
-                }
-                if (!c) continue;
-                float t = (float)(M - m1) * 60.0f + sinceMinute;
-                if (t > span + stepMin * 60) continue;
-                AddPoint(pts, &n, (float)(su / c), (float)(ss / c), (float)(sm / c), t);
-            }
+        bucketSec = (float)stepMin * 60;
+        bk.bucketMs = 1000;
+        for (long long k = T; k >= oldest && k > T - h.accN; k--) {
+            int i = (int)(k % HISTORY_LEN);
+            if (h.tk[i] > now) continue;
+            bk.Add(h.tk[i], h.u[i], h.s[i], h.m[i], (float)(now - h.tk[i]) / 1000.0f);
         }
-        for (long long k = T - h.accN + 1; k <= T; k++) {
-            float a, bb, cc;
-            if (k >= 0 && SampleAt((ULONGLONG)k, &a, &bb, &cc)) AddPoint(pts, &n, a, bb, cc, (float)(T - k) + sinceLast);
+        bk.Flush();
+        bk.bucketMs = (ULONGLONG)stepMin * 60000;
+        long long M = (long long)h.minuteCount - 1;
+        long long mOldest = h.minuteCount > MINUTE_LEN ? (long long)(h.minuteCount - MINUTE_LEN) : 0;
+        for (long long k = M; k >= mOldest; k--) {
+            int i = (int)(k % MINUTE_LEN);
+            if (h.mtk[i] > now) continue;
+            float age = (float)(now - h.mtk[i]) / 1000.0f;
+            if (age > span + bucketSec) break;
+            bk.Add(h.mtk[i], h.mu[i], h.ms[i], h.mm[i], age);
         }
+        bk.Flush();
     }
+    rn = bk.n;
+    for (int i = rn - 1; i >= 0; i--) AddPoint(pts, &n, rev[i].u, rev[i].s, rev[i].m, rev[i].t);
 
     // Recent 100 ms samples: all of them on the 1-minute range, otherwise just the newest as a live end point.
     if (u.fineCount >= 1) {
@@ -187,20 +185,37 @@ int BuildPoints(GPoint* pts, int range, ULONGLONG now) {
             AddPoint(pts, &n, f.u, f.s, f.m, (float)(now - f.tick) / 1000.0f);
         }
     }
+
+    // Mark gaps: more than a few buckets (and at least 5 s) between neighbouring points.
+    float gapSec = bucketSec * 3;
+    if (range > 3) gapSec = bucketSec * 2.5f;
+    if (gapSec < 5) gapSec = 5;
+    for (int i = 1; i < n; i++) pts[i].gap = pts[i - 1].t - pts[i].t > gapSec;
     return n;
 }
 
+// One unbroken piece of a series (no gaps inside); each piece is its own geometry.
 ID2D1PathGeometry* SeriesPath(const GPoint* pts, int n, int which, float pw, float span, float padT, float ph, float ymax, bool area) {
+    if (n < 1) return nullptr;
     ID2D1PathGeometry* geo = u.gfx.NewPath();
     if (!geo) return nullptr;
     ID2D1GeometrySink* sink = nullptr;
     if (FAILED(geo->Open(&sink))) { geo->Release(); return nullptr; }
     float base = padT + ph, lastX = 0;
+    float py = 0, ny = 0;
     for (int i = 0; i < n; i++) {
         float v = which == 0 ? pts[i].u : which == 1 ? pts[i].s : pts[i].m;
         float x = pw * (1 - pts[i].t / span);
         float y = padT + ph * (1 - v / ymax);
         if (y < padT) y = padT;
+        // Skip points in the middle of a flat run: they add nothing to the shape.
+        if (i > 0 && i < n - 1) {
+            float nv = which == 0 ? pts[i + 1].u : which == 1 ? pts[i + 1].s : pts[i + 1].m;
+            ny = padT + ph * (1 - nv / ymax);
+            if (ny < padT) ny = padT;
+            if (fabsf(y - py) < 0.05f && fabsf(ny - y) < 0.05f) { lastX = x; continue; }
+        }
+        py = y;
         D2D1_POINT_2F p = { x, y };
         if (i == 0) {
             if (area) {
@@ -215,14 +230,12 @@ ID2D1PathGeometry* SeriesPath(const GPoint* pts, int n, int which, float pw, flo
         }
         lastX = x;
     }
-    if (n > 0) {
-        if (area) {
-            D2D1_POINT_2F b1 = { lastX, base };
-            sink->AddLine(b1);
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        } else {
-            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-        }
+    if (area) {
+        D2D1_POINT_2F b1 = { lastX, base };
+        sink->AddLine(b1);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    } else {
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
     }
     sink->Close();
     sink->Release();
@@ -295,14 +308,31 @@ void Chart(RectF r) {
     }
 
     u.gfx.PushClip(R(0, 0, pw + 1, padT + ph + 1));
-    ID2D1PathGeometry* area = SeriesPath(pts, n, 0, pw, span, padT, ph, ymax, true);
-    ID2D1PathGeometry* lu = SeriesPath(pts, n, 0, pw, span, padT, ph, ymax, false);
-    ID2D1PathGeometry* ls = SeriesPath(pts, n, 1, pw, span, padT, ph, ymax, false);
-    ID2D1PathGeometry* lm = SeriesPath(pts, n, 2, pw, span, padT, ph, ymax, false);
-    if (area) { u.gfx.FillGeometry(area, C(t.series_inuse_fill)); area->Release(); }
-    if (ls) { u.gfx.StrokeGeometry(ls, C(t.series_standby), 1.5f, u.gfx.dashStandby); ls->Release(); }
-    if (lm) { u.gfx.StrokeGeometry(lm, C(t.series_modified), 2.0f, u.gfx.dotModified); lm->Release(); }
-    if (lu) { u.gfx.StrokeGeometry(lu, C(t.series_inuse), 1.5f, u.gfx.round); lu->Release(); }
+    // Gaps (PC asleep or app not running): a faint band with no line.
+    for (int i = 1; i < n; i++) {
+        if (!pts[i].gap) continue;
+        float x0 = pw * (1 - pts[i - 1].t / span), x1 = pw * (1 - pts[i].t / span);
+        if (x0 < 0) x0 = 0;
+        if (x1 <= x0) continue;
+        u.gfx.Fill(R(x0, padT, x1 - x0, ph), Alpha(C(t.track), 0.35f));
+        if (x1 - x0 >= 56) u.gfx.Text(L"No data", R(x0, padT, x1 - x0, ph), TS_MICRO, C(t.text_3), TF_CENTER | TF_VCENTER);
+    }
+    // Draw each unbroken piece (between gaps) as its own shape.
+    for (int start = 0; start < n;) {
+        int end = start + 1;
+        while (end < n && !pts[end].gap) end++;
+        const GPoint* seg = pts + start;
+        int len = end - start;
+        ID2D1PathGeometry* area = SeriesPath(seg, len, 0, pw, span, padT, ph, ymax, true);
+        ID2D1PathGeometry* lu = SeriesPath(seg, len, 0, pw, span, padT, ph, ymax, false);
+        ID2D1PathGeometry* ls = SeriesPath(seg, len, 1, pw, span, padT, ph, ymax, false);
+        ID2D1PathGeometry* lm = SeriesPath(seg, len, 2, pw, span, padT, ph, ymax, false);
+        if (area) { u.gfx.FillGeometry(area, C(t.series_inuse_fill)); area->Release(); }
+        if (ls) { u.gfx.StrokeGeometry(ls, C(t.series_standby), 1.5f, u.gfx.dashStandby); ls->Release(); }
+        if (lm) { u.gfx.StrokeGeometry(lm, C(t.series_modified), 2.0f, u.gfx.dotModified); lm->Release(); }
+        if (lu) { u.gfx.StrokeGeometry(lu, C(t.series_inuse), 1.5f, u.gfx.round); lu->Release(); }
+        start = end;
+    }
 
     // Hovered point: the one nearest the pointer (or the keyboard position).
     int hp = -1;
@@ -314,6 +344,8 @@ void Chart(RectF r) {
             float d = fabsf(pts[i].t - want);
             if (d < best) { best = d; hp = i; }
         }
+        // Pointing into a gap or before the first sample: no readout.
+        if (hp >= 0 && best > span / 30.0f) hp = -1;
     }
     float hx = hp >= 0 ? pw * (1 - pts[hp].t / span) : -1;
 
