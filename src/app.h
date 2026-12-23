@@ -121,6 +121,8 @@ enum { MAX_EXCLUSIONS = 128, EX_NAME_LEN = 64 };
 enum ThemeMode { THEME_SYSTEM, THEME_LIGHT, THEME_DARK };
 enum ElevateMode { ELEVATE_ASK, ELEVATE_ALWAYS, ELEVATE_NEVER };
 enum CloseAction { CLOSE_ASK, CLOSE_TRAY, CLOSE_EXIT };
+// Figures that can be shown in the window title (title bar, taskbar label, Alt+Tab).
+enum TitleStat { TITLE_USED_PCT, TITLE_USED_GB, TITLE_FREE_PCT, TITLE_FREE_GB, TITLE_STATS };
 
 struct Settings {
     bool startup;
@@ -139,6 +141,7 @@ struct Settings {
     bool paused;
     int range;              // graph range 0..GRAPH_RANGES-1 (1m, 5m, 15m, 1h, 6h, 12h, 24h)
     bool smoothGraph;       // sample and redraw the graph 10 times a second while the window is open
+    bool title[TITLE_STATS]; // TitleStat: figures shown in the window title
     int elevateMode;        // ElevateMode: launching without admin rights
     int closeAction;        // CloseAction: the window's close button
     int exCount;

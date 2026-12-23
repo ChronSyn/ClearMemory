@@ -29,6 +29,7 @@ enum Kind {
     K_EX_BROWSE,
     // graph range dropdown
     K_RANGE_BTN, K_RANGE_ITEM, K_RANGE_DISMISS,
+    K_TITLE_STAT,   // title text checkboxes, index = TitleStat
 };
 enum DialogKind { DLG_NONE, DLG_ELEVATE, DLG_CLOSE };
 inline int MakeId(int kind, int idx = 0) { return (kind << 16) | (idx & 0xFFFF); }
@@ -202,6 +203,7 @@ void SetNumber(int field, int value);
 int  NumberValue(int field);
 void NumberBounds(int field, int* lo, int* hi);
 void ShowToast(const wchar_t* text);
+void UpdateTitle();   // refreshes the window title (also the taskbar label and Alt+Tab)
 void SetFocusId(int id);
 void Invalidate();
 bool ClearEnabled();
