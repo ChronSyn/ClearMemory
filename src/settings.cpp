@@ -5,6 +5,7 @@
 static const wchar_t* kSec = L"ClearMemory";
 static const wchar_t* kExSec = L"Exclusions";
 static const wchar_t* const kTitleKeys[TITLE_STATS] = { L"TitleUsedPercent", L"TitleUsedGB", L"TitleFreePercent", L"TitleFreeGB" };
+static const wchar_t* const kLineKeys[CH_LINES] = { L"GraphInUse", L"GraphStandby", L"GraphModified", L"GraphCommitted", L"GraphPageFileLine" };
 static wchar_t gPath[MAX_PATH];
 
 void SettingsAppDataPath(wchar_t* out, int cap) {
@@ -63,7 +64,9 @@ void SettingsDefaults(Settings* s) {
     s->notifySkip = true;
     s->paused = false;
     s->range = 1;
+    s->notifyCommit = true;
     s->smoothGraph = true;
+    for (int i = 0; i < CH_LINES; i++) s->lines[i] = true;
     s->title[TITLE_USED_PCT] = true;
     s->title[TITLE_FREE_GB] = true;
     s->winW = 420;
@@ -108,7 +111,10 @@ static void ReadFrom(Settings* s, const wchar_t* file) {
     s->notifySkip = GetInt(file, L"NotifyWhenSkipped", s->notifySkip) != 0;
     s->paused = GetInt(file, L"Paused", s->paused) != 0;
     s->range = GetInt(file, L"GraphRange", s->range);
+    s->notifyCommit = GetInt(file, L"NotifyMemoryNearlyFull", s->notifyCommit) != 0;
     s->smoothGraph = GetInt(file, L"SmoothGraph", s->smoothGraph) != 0;
+    s->pageFile = GetInt(file, L"GraphShowPageFile", s->pageFile) != 0;
+    for (int i = 0; i < CH_LINES; i++) s->lines[i] = GetInt(file, kLineKeys[i], s->lines[i]) != 0;
     for (int i = 0; i < TITLE_STATS; i++) s->title[i] = GetInt(file, kTitleKeys[i], s->title[i]) != 0;
     s->elevateMode = GetInt(file, L"LaunchAsAdmin", s->elevateMode);
     s->closeAction = GetInt(file, L"CloseButton", s->closeAction);
@@ -156,7 +162,10 @@ static bool WriteTo(const Settings* s, const wchar_t* file) {
     PutInt(file, L"NotifyWhenSkipped", s->notifySkip);
     PutInt(file, L"Paused", s->paused);
     PutInt(file, L"GraphRange", s->range);
+    PutInt(file, L"NotifyMemoryNearlyFull", s->notifyCommit);
     PutInt(file, L"SmoothGraph", s->smoothGraph);
+    PutInt(file, L"GraphShowPageFile", s->pageFile);
+    for (int i = 0; i < CH_LINES; i++) PutInt(file, kLineKeys[i], s->lines[i]);
     for (int i = 0; i < TITLE_STATS; i++) PutInt(file, kTitleKeys[i], s->title[i]);
     PutInt(file, L"LaunchAsAdmin", s->elevateMode);
     PutInt(file, L"CloseButton", s->closeAction);

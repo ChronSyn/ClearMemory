@@ -175,13 +175,11 @@ void ShowTrayMenu(int x, int y) {
 void FlushMinute(History& h) {
     if (h.accN <= 0) return;
     int j = (int)(h.minuteCount % MINUTE_LEN);
-    h.mu[j] = (float)(h.accU / h.accN);
-    h.ms[j] = (float)(h.accS / h.accN);
-    h.mm[j] = (float)(h.accM / h.accN);
+    for (int c = 0; c < CH_COUNT; c++) h.mv[j][c] = (float)(h.acc[c] / h.accN);
     h.mtk[j] = h.lastTick;
     h.minuteCount++;
     h.lastMinuteTick = h.lastTick;
-    h.accU = h.accS = h.accM = 0;
+    ZeroMemory(h.acc, sizeof(h.acc));
     h.accN = 0;
 }
 
@@ -191,16 +189,12 @@ void PushSample() {
     // After a gap (sleep), close the minute in progress so it isn't averaged with what comes after.
     if (h.count > 0 && now - h.lastTick > 5000) FlushMinute(h);
     int i = (int)(h.count % HISTORY_LEN);
-    h.u[i] = (float)g.mem.inUseGB;
-    h.s[i] = (float)g.mem.standbyGB;
-    h.m[i] = (float)g.mem.modifiedGB;
+    MemToChannels(g.mem, h.v[i]);
     h.tk[i] = now;
     h.count++;
     h.lastTick = now;
     // One-minute averages for the longer graph ranges.
-    h.accU += g.mem.inUseGB;
-    h.accS += g.mem.standbyGB;
-    h.accM += g.mem.modifiedGB;
+    for (int c = 0; c < CH_COUNT; c++) h.acc[c] += h.v[i][c];
     if (++h.accN == 60) FlushMinute(h);
 }
 
@@ -216,9 +210,35 @@ void AddMark(double freed) {
     h.markCount++;
 }
 
+// Warns once when committed memory nears its limit, and again only after it has dropped back.
+void CheckCommit() {
+    double pct = CommitPercent(g.mem);
+    if (pct < COMMIT_OK_PCT) g.commitWarned = false;
+    g.commitHighFor = pct >= COMMIT_HIGH_PCT ? g.commitHighFor + 1 : 0;
+    if (g.commitHighFor < 3 || g.commitWarned || !g.agreed) return;   // ignore spikes under 3 seconds
+    g.commitWarned = true;
+    if (!g.set.notifyCommit) return;
+    wchar_t top[128], body[256];
+    DescribeTopCommit(3, top, 128);
+    Fmt(body, 256, L"%d%% of the limit is in use. Clearing can\x2019t fix this, so close an app you don\x2019t need.%s%s",
+        (int)(pct + 0.5), top[0] ? L" Using the most: " : L"", top);
+    Notify(L"Memory is nearly used up", body, true);
+}
+
+void AlertLowMemory() {
+    if (g.lowMemWarned) return;
+    g.lowMemWarned = true;
+    wchar_t body[256];
+    if (!LowMemoryOnlyAlerts()) Fmt(body, 256, L"Available memory is below %d%%, and the page file has little room left. Clearing can\x2019t fix this, so close an app you don\x2019t need.", g.set.thr);
+    else Fmt(body, 256, L"Available memory is below %d%%. %s only the standby lists, which can\x2019t raise it. Closing an app will help.",
+        g.set.thr, g.set.ssdFriendly ? L"SSD-friendly mode clears" : L"Your settings clear");
+    Notify(L"Memory is running low", body, true);
+}
+
 void Sample() {
     MemQuery(&gReader, &g.mem);
     PushSample();
+    CheckCommit();
 
     ULONGLONG now = GetTickCount64();
     if (g.elevated && !g.set.paused && g.agreed) {
@@ -229,7 +249,13 @@ void Sample() {
         if (g.set.thrOn && !g.clearing.active && g.mem.valid && g.mem.totalGB > 0) {
             double availPct = g.mem.availGB / g.mem.totalGB * 100.0;
             ULONGLONG cool = (ULONGLONG)g.set.cooldown * 60000ULL;
-            if (availPct < g.set.thr && (g.lastAutoAt == 0 || now - g.lastAutoAt >= cool)) {
+            if (availPct >= g.set.thr + 2) g.lowMemWarned = false;
+            bool high = CommitHigh(g.mem);
+            if (high || LowMemoryOnlyAlerts()) {
+                // A clear can't raise Available: it would only touch the standby lists. The nearly
+                // used up warning already covers the first case when it's switched on.
+                if (availPct < g.set.thr && !(high && g.set.notifyCommit)) AlertLowMemory();
+            } else if (availPct < g.set.thr && (g.lastAutoAt == 0 || now - g.lastAutoAt >= cool)) {
                 g.lastAutoAt = now;
                 StartClear(SRC_LOWMEM, false);
             }
@@ -254,10 +280,12 @@ unsigned __stdcall WorkerMain(void* p) {
     WorkerArgs* a = (WorkerArgs*)p;
     MemStats after;
     // Some steps finish almost instantly; 400 ms each keeps the progress readable.
-    double freed = MemClear(a->ops, 400, CoreStepCb, a->core, &after);
+    double pfDelta = 0;
+    double freed = MemClear(a->ops, 400, CoreStepCb, a->core, &after, &pfDelta);
     DoneMsg* d = (DoneMsg*)calloc(1, sizeof(DoneMsg));
     if (d) {
         d->freedGB = freed;
+        d->pfDeltaGB = pfDelta;
         d->inUsePct = after.totalGB > 0 ? after.inUseGB / after.totalGB * 100.0 : 0;
         if (!PostMessageW(a->core, WM_APP_CLEAR_DONE, 0, (LPARAM)d)) free(d);
     }
@@ -277,6 +305,7 @@ void OnClearDone(DoneMsg* d) {
     ZeroMemory(&L, sizeof(L));
     L.type = failed ? RES_PARTIAL : RES_OK;
     L.freedGB = d->freedGB;
+    L.pfDeltaGB = d->pfDeltaGB;
     L.tick = GetTickCount64();
     L.src = c.src;
     L.hasSteps = true;
@@ -294,8 +323,10 @@ void OnClearDone(DoneMsg* d) {
     UiRefresh();
 
     if (!g.set.notifyClear) return;
-    wchar_t title[64], body[256], gb[32];
+    wchar_t title[64], body[256], gb[32], pf[64];
     FormatGB(d->freedGB, gb, 32);
+    FormatPageFileChange(d->pfDeltaGB, L" Page file ", pf, 60);
+    if (pf[0]) lstrcatW(pf, L".");
     int pct = (int)(d->inUsePct + 0.5);
     if (failed) {
         Fmt(title, 64, L"Freed %s, %d step%s failed", gb, failed, failed == 1 ? L"" : L"s");
@@ -306,14 +337,14 @@ void OnClearDone(DoneMsg* d) {
         return;
     }
     if (d->freedGB < 50.0 / 1024.0) {
-        Fmt(body, 256, L"Freed less than 50 MB. Memory in use is %d%%.", pct);
+        Fmt(body, 256, L"Freed less than 50 MB. Memory in use is %d%%.%s", pct, pf);
         Notify(L"Memory was already clear", body, false);
         return;
     }
     Fmt(title, 64, L"Freed %s", gb);
-    if (src == SRC_TIMER) Fmt(body, 256, L"Scheduled clear finished. Memory in use is now %d%%.", pct);
-    else if (src == SRC_LOWMEM) Fmt(body, 256, L"Available memory fell below %d%%, so Clear Memory cleared it. Memory in use is now %d%%.", g.set.thr, pct);
-    else Fmt(body, 256, L"Memory in use is now %d%%.", pct);
+    if (src == SRC_TIMER) Fmt(body, 256, L"Scheduled clear finished. Memory in use is now %d%%.%s", pct, pf);
+    else if (src == SRC_LOWMEM) Fmt(body, 256, L"Available memory fell below %d%%, so Clear Memory cleared it. Memory in use is now %d%%.%s", g.set.thr, pct, pf);
+    else Fmt(body, 256, L"Memory in use is now %d%%.%s", pct, pf);
     Notify(title, body, false);
 }
 
@@ -403,6 +434,12 @@ bool AnyOpEnabled() {
     return false;
 }
 
+bool LowMemoryOnlyAlerts() {
+    bool ops[STEP_COUNT];
+    SettingsEffectiveOps(&g.set, ops);
+    return AnyOpEnabled() && !StepsRaiseAvailable(ops);
+}
+
 ULONGLONG TimerIntervalMs() {
     return (ULONGLONG)g.set.timerVal * (g.set.timerUnit ? 3600000ULL : 60000ULL);
 }
@@ -416,6 +453,11 @@ int RunningExclusions(wchar_t* first, int cap) {
 void StartClear(ClearSource src, bool force) {
     if (!g.agreed) { UiShow(); return; }   // the disclaimer must be accepted first
     if (g.clearing.active || !g.elevated || !AnyOpEnabled()) return;
+    bool ops[STEP_COUNT];
+    SettingsEffectiveOps(&g.set, ops);
+    // Memory nearly used up: automatic clears leave out the steps that write to the page file.
+    bool held = src != SRC_MANUAL && CommitHigh(g.mem) && DropPageFileSteps(ops);
+    if (held && !ops[STEP_P0] && !ops[STEP_SB]) return;
     if (!force) {
         wchar_t first[64];
         int n = RunningExclusions(first, 64);
@@ -444,10 +486,13 @@ void StartClear(ClearSource src, bool force) {
     WorkerArgs* a = (WorkerArgs*)calloc(1, sizeof(WorkerArgs));
     if (!a) return;
     a->core = g.core;
-    SettingsEffectiveOps(&g.set, a->ops);
+    memcpy(a->ops, ops, sizeof(ops));
     for (int i = 0; i < STEP_COUNT; i++) {
-        c.steps[i].state = a->ops[i] ? SS_PENDING : SS_SKIPPED;
-        if (!a->ops[i]) lstrcpynW(c.steps[i].detail, g.set.ops[i] ? L"SSD-friendly mode" : L"off in Settings", 48);
+        c.steps[i].state = ops[i] ? SS_PENDING : SS_SKIPPED;
+        if (ops[i]) continue;
+        const wchar_t* why = !g.set.ops[i] ? L"off in Settings"
+                           : g.set.ssdFriendly && StepBlockedBySsdMode(i) ? L"SSD-friendly mode" : L"memory nearly full";
+        lstrcpynW(c.steps[i].detail, why, 48);
     }
     c.src = src;
     c.active = true;

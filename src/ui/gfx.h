@@ -76,6 +76,7 @@ public:
     ID2D1StrokeStyle* dashStandby = nullptr;
     ID2D1StrokeStyle* dotModified = nullptr;
     ID2D1StrokeStyle* dash2 = nullptr;
+    ID2D1StrokeStyle* dashPage = nullptr;  // dash-dot, for the page file line
     ID2D1Factory* factory = nullptr;
 
 private:

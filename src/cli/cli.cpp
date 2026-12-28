@@ -346,6 +346,18 @@ void PrintStatusText(const MemStats& m, const Config& c) {
         if (i == 2) { FormatGB(m.standbyP0GB, b, 32); Out(L"  %-10s %10s  (priority 0: %s)\n", rows[i].name, a, b); }
         else Out(L"  %-10s %10s\n", rows[i].name, a);
     }
+    FormatGB(m.commitGB, a, 32);
+    FormatGB(m.commitRoomGB, b, 32);
+    Out(L"Committed: %d%% of the limit (%s of %s)\n", (int)(CommitPercent(m) + 0.5), a, b);
+    if (m.pfSizeGB > 0) {
+        FormatGB(m.pfUsedGB, a, 32);
+        FormatGB(m.pfMaxGB, b, 32);
+        wchar_t now[32];
+        FormatGB(m.pfSizeGB, now, 32);
+        Out(L"Page file: %s of %s maximum (current size %s)\n", a, b, now);
+    } else {
+        Out(L"Page file: none\n");
+    }
     Out(L"Administrator: %s\n", IsProcessElevated() ? L"yes" : L"no");
     Out(L"Settings: %s\n", c.source[0] ? c.source : L"(none)");
 }
@@ -361,9 +373,11 @@ int CmdStatus(const Config& c) {
         JsonEscape(c.source, src, MAX_PATH * 2);
         Json(L"{\"totalGB\":%.3f,\"inUseGB\":%.3f,\"inUsePercent\":%.1f,\"modifiedGB\":%.3f,\"standbyGB\":%.3f,"
              L"\"priority0StandbyGB\":%.3f,\"freeGB\":%.3f,\"availableGB\":%.3f,\"availablePercent\":%.1f,"
+             L"\"committedGB\":%.3f,\"commitLimitGB\":%.3f,\"committedPercent\":%.1f,\"pageFileUsedGB\":%.3f,\"pageFileSizeGB\":%.3f,\"pageFileMaxGB\":%.3f,"
              L"\"administrator\":%s,\"settingsFile\":%s%s%s}\n",
              m.totalGB, m.inUseGB, m.totalGB > 0 ? m.inUseGB / m.totalGB * 100 : 0, m.modifiedGB, m.standbyGB,
              m.standbyP0GB, m.freeGB, m.availGB, m.totalGB > 0 ? m.availGB / m.totalGB * 100 : 0,
+             m.commitGB, m.commitRoomGB, CommitPercent(m), m.pfUsedGB, m.pfSizeGB, m.pfMaxGB,
              IsProcessElevated() ? L"true" : L"false", src[0] ? L"\"" : L"null", src, src[0] ? L"\"" : L"");
     } else {
         PrintStatusText(m, c);
@@ -394,6 +408,20 @@ bool AnyOp(const bool ops[STEP_COUNT]) {
     return false;
 }
 
+// A clear started by watch. When committed memory is nearly used up it leaves out the steps that
+// write to the page file, as the app does. Returns -1 if nothing was left to run.
+int DoClear(const Config& c, bool force, const wchar_t* trigger, bool verbose);
+int DoAutoClear(const Config& c, const MemStats& m, bool force, const wchar_t* trigger) {
+    static Config held;
+    held = c;
+    if (!CommitHigh(m) || !DropPageFileSteps(held.ops)) return DoClear(c, force, trigger, false);
+    wchar_t clock[32];
+    LocalClock(clock, 32);
+    Out(L"[%s] %s: committed memory is at %d%% of its limit, so working sets and modified page list are skipped\n",
+        clock, trigger, (int)(CommitPercent(m) + 0.5));
+    return AnyOp(held.ops) ? DoClear(held, force, trigger, false) : -1;
+}
+
 // Runs one clear. Returns an exit code. trigger is "manual", "timer" or "lowMemory".
 int DoClear(const Config& c, bool force, const wchar_t* trigger, bool verbose) {
     wchar_t clock[32];
@@ -417,7 +445,10 @@ int DoClear(const Config& c, bool force, const wchar_t* trigger, bool verbose) {
     if (verbose) Out(c.ssdFriendly ? L"Clearing memory (SSD-friendly mode: working sets and modified page list skipped)\x2026\n"
                                    : L"Clearing memory\x2026\n");
     MemStats after;
-    double freed = MemClear(c.ops, 0, PrintStepCb, &run, &after);
+    double pfDelta = 0;
+    double freed = MemClear(c.ops, 0, PrintStepCb, &run, &after, &pfDelta);
+    wchar_t pf[64];
+    FormatPageFileChange(pfDelta, L", page file ", pf, 64);
     int failed = 0;
     for (int i = 0; i < STEP_COUNT; i++) if (run.steps[i].state == SS_FAILED) failed++;
     double pct = after.totalGB > 0 ? after.inUseGB / after.totalGB * 100 : 0;
@@ -427,10 +458,10 @@ int DoClear(const Config& c, bool force, const wchar_t* trigger, bool verbose) {
         wchar_t a[32], b[32];
         FormatGB(after.inUseGB, a, 32);
         FormatGB(after.totalGB, b, 32);
-        Out(L"Freed %s. Memory in use: %d%% (%s of %s).\n", gb, (int)(pct + 0.5), a, b);
+        Out(L"Freed %s%s. Memory in use: %d%% (%s of %s).\n", gb, pf, (int)(pct + 0.5), a, b);
         if (failed) Out(L"%d step%s failed.\n", failed, failed == 1 ? L"" : L"s");
     } else {
-        Out(L"[%s] %s: freed %s, memory in use %d%%%s\n", clock, trigger, gb, (int)(pct + 0.5), failed ? L" (some steps failed)" : L"");
+        Out(L"[%s] %s: freed %s%s, memory in use %d%%%s\n", clock, trigger, gb, pf, (int)(pct + 0.5), failed ? L" (some steps failed)" : L"");
     }
     if (gJson) {
         wchar_t steps[1024];
@@ -446,8 +477,8 @@ int DoClear(const Config& c, bool force, const wchar_t* trigger, bool verbose) {
                             d[0] ? L",\"error\":\"" : L"", d, d[0] ? L"\"" : L"");
             if (o < 0 || o >= 1024) { steps[1023] = 0; break; }
         }
-        Json(L"{\"time\":\"%s\",\"event\":\"cleared\",\"trigger\":\"%s\",\"freedGB\":%.3f,\"inUsePercent\":%.1f,\"failedSteps\":%d,\"steps\":[%s]}\n",
-             clock, trigger, freed, pct, failed, steps);
+        Json(L"{\"time\":\"%s\",\"event\":\"cleared\",\"trigger\":\"%s\",\"freedGB\":%.3f,\"pageFileChangeGB\":%.3f,\"inUsePercent\":%.1f,\"failedSteps\":%d,\"steps\":[%s]}\n",
+             clock, trigger, freed, pfDelta, pct, failed, steps);
     }
     return failed ? EXIT_STEP_FAILED : EXIT_OK;
 }
@@ -511,20 +542,41 @@ int CmdWatch(const Opts& o, const Config& c) {
     ULONGLONG nextTimer = c.everyMs ? GetTickCount64() + c.everyMs : 0;
     ULONGLONG lastLow = 0;
     int clears = 0, skips = 0, failures = 0;
+    bool commitWarned = false, lowWarned = false;
     while (WaitForSingleObject(gStop, 1000) == WAIT_TIMEOUT) {
         ULONGLONG now = GetTickCount64();
         int rc = -1;
+        MemStats m;
+        MemQuery(&r, &m);
+        double commitPct = CommitPercent(m);
+        if (commitPct < COMMIT_OK_PCT) commitWarned = false;
+        if (commitPct >= COMMIT_HIGH_PCT && !commitWarned) {
+            commitWarned = true;
+            wchar_t top[128], esc[256];
+            DescribeTopCommit(3, top, 128);
+            JsonEscape(top, esc, 256);
+            LocalClock(clock, 32);
+            Out(L"[%s] warning: %d%% of the committed memory limit is in use. Clearing can't fix this; close an app.%s%s\n",
+                clock, (int)(commitPct + 0.5), top[0] ? L" Using the most: " : L"", top);
+            Json(L"{\"time\":\"%s\",\"event\":\"commitHigh\",\"committedPercent\":%.1f,\"top\":\"%s\"}\n", clock, commitPct, esc);
+        }
+        double availPct = m.totalGB > 0 ? m.availGB / m.totalGB * 100 : 100;
+        if (availPct >= c.below + 2) lowWarned = false;
         if (c.everyMs && now >= nextTimer) {
             nextTimer = now + c.everyMs;
-            rc = DoClear(c, o.force, L"timer", false);
-        } else if (c.below) {
-            MemStats m;
-            MemQuery(&r, &m);
-            double availPct = m.totalGB > 0 ? m.availGB / m.totalGB * 100 : 100;
-            if (availPct < c.below && (lastLow == 0 || now - lastLow >= c.cooldownMs)) {
-                lastLow = now;
-                rc = DoClear(c, o.force, L"lowMemory", false);
+            rc = DoAutoClear(c, m, o.force, L"timer");
+        } else if (c.below && availPct < c.below && (commitPct >= COMMIT_HIGH_PCT || !StepsRaiseAvailable(c.ops))) {
+            // Only the standby lists would be cleared, which can't raise it. The committed memory
+            // warning above already covers that case.
+            if (!lowWarned && commitPct < COMMIT_HIGH_PCT) {
+                lowWarned = true;
+                LocalClock(clock, 32);
+                Out(L"[%s] lowMemory: %d%% available. Clearing only the standby lists can't raise this, so nothing was cleared.\n", clock, (int)availPct);
+                Json(L"{\"time\":\"%s\",\"event\":\"lowMemory\",\"availablePercent\":%.1f}\n", clock, availPct);
             }
+        } else if (c.below && availPct < c.below && (lastLow == 0 || now - lastLow >= c.cooldownMs)) {
+            lastLow = now;
+            rc = DoAutoClear(c, m, o.force, L"lowMemory");
         }
         if (rc == EXIT_OK) clears++;
         else if (rc == EXIT_SKIPPED) skips++;

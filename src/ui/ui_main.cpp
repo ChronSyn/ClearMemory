@@ -1,6 +1,7 @@
 // Main view: memory summary, graph, clearing status and the automation footer.
 #include "ui_internal.h"
 #include <math.h>
+#include <string.h>
 
 namespace {
 
@@ -17,8 +18,50 @@ const wchar_t* const RANGE_AXIS[GRAPH_RANGES][2] = {
 };
 
 // A graph point; t is how many seconds ago it was measured. gap: no data between this and the previous point.
-struct GPoint { float u, s, m; float t; bool gap; };
+struct GPoint { float v[CH_COUNT]; float t; bool gap; };
 enum { MAX_POINTS = FINE_LEN + 160 };
+
+// Lines on the graph (Channel order). The last two only appear with the page file view on.
+const wchar_t* const LINE_NAMES[CH_LINES] = { L"In use", L"Standby", L"Modified", L"Committed", L"Page file" };
+const wchar_t* const LINE_TIPS[CH_LINES] = {
+    L"RAM in use by apps and Windows. Click to show or hide.",
+    L"Cached data, free to reuse. Click to show or hide.",
+    L"Waiting to be written to disk. Click to show or hide.",
+    L"Memory promised to apps, from RAM and page file together",
+    L"In use in the page file on disk. Click to show or hide.",
+};
+// Order used in the readout and under the chart.
+const int LINE_ORDER_PF[CH_LINES] = { CH_COMMIT, CH_PAGEFILE, CH_INUSE, CH_STANDBY, CH_MODIFIED };
+const int LINE_ORDER[3] = { CH_INUSE, CH_STANDBY, CH_MODIFIED };
+
+Color PageFileColor() { return C(g.lightTheme ? 0x9A2FB0FF : 0xD48CEBFF); }
+
+Color LineColor(int ch) {
+    const ThemeColors& t = u.tc;
+    switch (ch) {
+    case CH_INUSE: return C(t.series_inuse);
+    case CH_STANDBY: return C(t.series_standby);
+    case CH_MODIFIED: return C(t.series_modified);
+    case CH_COMMIT: return C(t.text);
+    default: return PageFileColor();
+    }
+}
+
+// Whether the graph shows the page file area: switched on, and the PC has a page file.
+bool ShowPageFile() { return g.set.pageFile && g.mem.pfSizeGB > 0; }
+
+// "69.0 of 192 GB"
+void FormatOf(double v, double total, wchar_t* out, int cap) {
+    if (total < 1) { FormatGB(v, out, cap); return; }
+    if (v < 1) Fmt(out, cap, L"%d MB of %.*f GB", (int)(v * 1024 + 0.5), total < 10 ? 1 : 0, total);
+    else Fmt(out, cap, L"%.1f of %.*f GB", v, total < 10 ? 1 : 0, total);
+}
+
+void LineValue(const float* v, int ch, wchar_t* out, int cap) {
+    if (ch == CH_COMMIT) FormatOf(v[ch], v[CH_COMMIT_MAX], out, cap);
+    else if (ch == CH_PAGEFILE) FormatOf(v[ch], v[CH_PF_MAX], out, cap);
+    else FormatGB(v[ch], out, cap);
+}
 
 // ---------------------------------------------------------------- banner
 float Banner(float x, float y, float w) {
@@ -87,12 +130,14 @@ void Stats(float x, float y, float w) {
 }
 
 // ---------------------------------------------------------------- graph
-void AddPoint(GPoint* pts, int* n, float uu, float ss, float mm, float t) {
+void AddPoint(GPoint* pts, int* n, const float* v, float t) {
     if (*n >= MAX_POINTS) return;
     // Keep points in time order (oldest first) and skip anything not newer than the last one.
     if (*n > 0 && t >= pts[*n - 1].t) return;
     GPoint& p = pts[(*n)++];
-    p.u = uu; p.s = ss; p.m = mm; p.t = t; p.gap = false;
+    memcpy(p.v, v, sizeof(p.v));
+    p.t = t;
+    p.gap = false;
 }
 
 // Groups samples into buckets of bucketMs by their timestamps. Fed newest first.
@@ -100,18 +145,25 @@ struct Bucketer {
     GPoint* out;      // newest first
     int n, cap;
     ULONGLONG bucketMs, key;
-    double su, ss, sm;
+    double sum[CH_COUNT];
     int c;
     float t;          // age of the newest sample in the bucket
     void Flush() {
-        if (c && n < cap) { GPoint& p = out[n++]; p.u = (float)(su / c); p.s = (float)(ss / c); p.m = (float)(sm / c); p.t = t; p.gap = false; }
-        c = 0; su = ss = sm = 0;
+        if (c && n < cap) {
+            GPoint& p = out[n++];
+            for (int i = 0; i < CH_COUNT; i++) p.v[i] = (float)(sum[i] / c);
+            p.t = t;
+            p.gap = false;
+        }
+        c = 0;
+        for (int i = 0; i < CH_COUNT; i++) sum[i] = 0;
     }
-    void Add(ULONGLONG tick, float uu, float s2, float mm, float age) {
+    void Add(ULONGLONG tick, const float* v, float age) {
         ULONGLONG k = tick / bucketMs;
         if (c && k != key) Flush();
         if (!c) { key = k; t = age; }
-        su += uu; ss += s2; sm += mm; c++;
+        for (int i = 0; i < CH_COUNT; i++) sum[i] += v[i];
+        c++;
     }
 };
 
@@ -148,7 +200,7 @@ int BuildPoints(GPoint* pts, int range, ULONGLONG now) {
             float age = (float)(now - h.tk[i]) / 1000.0f;
             if (age > span + step) break;
             if (useFine && age < fineOldest + 0.05f) continue;   // the 100 ms samples cover this part
-            bk.Add(h.tk[i], h.u[i], h.s[i], h.m[i], age);
+            bk.Add(h.tk[i], h.v[i], age);
         }
         bk.Flush();
     } else {
@@ -159,7 +211,7 @@ int BuildPoints(GPoint* pts, int range, ULONGLONG now) {
         for (long long k = T; k >= oldest && k > T - h.accN; k--) {
             int i = (int)(k % HISTORY_LEN);
             if (h.tk[i] > now) continue;
-            bk.Add(h.tk[i], h.u[i], h.s[i], h.m[i], (float)(now - h.tk[i]) / 1000.0f);
+            bk.Add(h.tk[i], h.v[i], (float)(now - h.tk[i]) / 1000.0f);
         }
         bk.Flush();
         bk.bucketMs = (ULONGLONG)stepMin * 60000;
@@ -170,19 +222,19 @@ int BuildPoints(GPoint* pts, int range, ULONGLONG now) {
             if (h.mtk[i] > now) continue;
             float age = (float)(now - h.mtk[i]) / 1000.0f;
             if (age > span + bucketSec) break;
-            bk.Add(h.mtk[i], h.mu[i], h.ms[i], h.mm[i], age);
+            bk.Add(h.mtk[i], h.mv[i], age);
         }
         bk.Flush();
     }
     rn = bk.n;
-    for (int i = rn - 1; i >= 0; i--) AddPoint(pts, &n, rev[i].u, rev[i].s, rev[i].m, rev[i].t);
+    for (int i = rn - 1; i >= 0; i--) AddPoint(pts, &n, rev[i].v, rev[i].t);
 
     // Recent 100 ms samples: all of them on the 1-minute range, otherwise just the newest as a live end point.
     if (u.fineCount >= 1) {
         int first = useFine ? 0 : u.fineCount - 1;
         for (int i = first; i < u.fineCount; i++) {
             const FineSample& f = u.fine[(fineStart + i) % FINE_LEN];
-            AddPoint(pts, &n, f.u, f.s, f.m, (float)(now - f.tick) / 1000.0f);
+            AddPoint(pts, &n, f.v, (float)(now - f.tick) / 1000.0f);
         }
     }
 
@@ -195,7 +247,7 @@ int BuildPoints(GPoint* pts, int range, ULONGLONG now) {
 }
 
 // One unbroken piece of a series (no gaps inside); each piece is its own geometry.
-ID2D1PathGeometry* SeriesPath(const GPoint* pts, int n, int which, float pw, float span, float padT, float ph, float ymax, bool area) {
+ID2D1PathGeometry* SeriesPath(const GPoint* pts, int n, int ch, float pw, float span, float padT, float ph, float ymax, bool area) {
     if (n < 1) return nullptr;
     ID2D1PathGeometry* geo = u.gfx.NewPath();
     if (!geo) return nullptr;
@@ -204,13 +256,13 @@ ID2D1PathGeometry* SeriesPath(const GPoint* pts, int n, int which, float pw, flo
     float base = padT + ph, lastX = 0;
     float py = 0, ny = 0;
     for (int i = 0; i < n; i++) {
-        float v = which == 0 ? pts[i].u : which == 1 ? pts[i].s : pts[i].m;
+        float v = pts[i].v[ch];
         float x = pw * (1 - pts[i].t / span);
         float y = padT + ph * (1 - v / ymax);
         if (y < padT) y = padT;
         // Skip points in the middle of a flat run: they add nothing to the shape.
         if (i > 0 && i < n - 1) {
-            float nv = which == 0 ? pts[i + 1].u : which == 1 ? pts[i + 1].s : pts[i + 1].m;
+            float nv = pts[i + 1].v[ch];
             ny = padT + ph * (1 - nv / ymax);
             if (ny < padT) ny = padT;
             if (fabsf(y - py) < 0.05f && fabsf(ny - y) < 0.05f) { lastX = x; continue; }
@@ -250,23 +302,99 @@ void FormatAgoShort(float t, wchar_t* out, int cap) {
     else Fmt(out, cap, L"%d h %d min ago", s / 3600, (s % 3600) / 60);
 }
 
-void Swatch(float x, float y, int which) {
-    const ThemeColors& t = u.tc;
-    if (which == 0) {
-        u.gfx.Fill(R(x, y + 2.5f, 20, 5.5f), C(t.series_inuse_fill));
-        u.gfx.Line(x, y + 2.5f, x + 20, y + 2.5f, C(t.series_inuse), 1.5f);
-    } else if (which == 1) {
-        u.gfx.Line(x, y + 4, x + 20, y + 4, C(t.series_standby), 1.5f, u.gfx.dashStandby);
-    } else {
-        u.gfx.Line(x + 1, y + 4, x + 20, y + 4, C(t.series_modified), 2.0f, u.gfx.dotModified);
+// How each line is drawn: its pattern tells it apart as well as its colour.
+void LineStyle(int ch, float* width, ID2D1StrokeStyle** style) {
+    *width = ch == CH_INUSE || ch == CH_STANDBY ? 1.5f : 2.0f;
+    *style = ch == CH_STANDBY ? u.gfx.dashStandby : ch == CH_MODIFIED ? u.gfx.dotModified
+           : ch == CH_PAGEFILE ? u.gfx.dashPage : u.gfx.round;
+}
+
+void Swatch(float x, float y, int ch, float alpha = 1) {
+    float w;
+    ID2D1StrokeStyle* st;
+    LineStyle(ch, &w, &st);
+    float yy = y + 4;
+    if (ch == CH_INUSE) {
+        yy = y + 2.5f;
+        u.gfx.Fill(R(x, yy, 20, 5.5f), Alpha(C(u.tc.series_inuse_fill), alpha));
     }
+    u.gfx.Line(x + (ch == CH_MODIFIED ? 1 : 0), yy, x + 20, yy, Alpha(LineColor(ch), alpha), w, ch == CH_INUSE ? nullptr : st);
+}
+
+// The graph's vertical scale. With the page file view it covers all RAM plus the maximum page file
+// size; ram marks where RAM ends.
+struct Axis {
+    float top;     // GB at the top of the plot
+    float step;    // GB between labels
+    float ram;     // GB of RAM when the page file area is shown, else 0
+};
+
+Axis MakeAxis(const GPoint* pts, int n, float span, float ph) {
+    Axis a;
+    float ram = g.mem.totalGB > 0 ? (float)g.mem.totalGB : 16.0f;
+    float ramTop = ceilf(ram / 4.0f) * 4.0f;
+    if (ramTop < 4) ramTop = 4;
+    a.top = ramTop;
+    a.step = ramTop / 4;
+    a.ram = 0;
+    if (!ShowPageFile()) return a;
+    float peak = 0;
+    for (int i = 0; i < n; i++) {
+        if (pts[i].t > span) continue;
+        if (g.set.lines[CH_COMMIT] && pts[i].v[CH_COMMIT] > peak) peak = pts[i].v[CH_COMMIT];
+        if (g.set.lines[CH_PAGEFILE] && pts[i].v[CH_PAGEFILE] > peak) peak = pts[i].v[CH_PAGEFILE];
+    }
+    // The top is RAM plus the maximum page file size set in Windows, so it only moves when that does.
+    a.ram = ram;
+    a.top = (float)g.mem.commitMaxGB;
+    if (a.top < peak) a.top = peak;   // the maximum was lowered while older, higher values are still showing
+    while (a.step / a.top * ph < 20) a.step *= 2;
+    return a;
+}
+
+void AxisLabel(float v, float yy, float x, float w, bool gb, TextStyle st, Color c) {
+    wchar_t lab[16];
+    Fmt(lab, 16, gb ? L"%.0f GB" : L"%.0f", v);
+    u.gfx.Text(lab, R(x, yy - 8, w, 16), st, c, TF_VCENTER);
+}
+
+void DrawAxis(const Axis& a, float pw, float ph, float padT, float padR) {
+    const ThemeColors& t = u.tc;
+    float hair = u.gfx.Hair();
+    if (a.ram <= 0) {
+        for (int i = 0; i <= 4; i++) {
+            float v = a.top * i / 4, yy = u.gfx.Snap(padT + ph * (1 - v / a.top));
+            u.gfx.Fill(R(0, yy, pw, hair), i == 0 ? C(t.border) : C(t.gridline));
+            AxisLabel(v, yy, pw + 6, padR - 6, i == 4, TS_MICRO, C(t.text_3));
+        }
+        return;
+    }
+    Color pf = PageFileColor();
+    float yRam = u.gfx.Snap(padT + ph * (1 - a.ram / a.top));
+    u.gfx.Fill(R(0, padT, pw, yRam - padT), Alpha(pf, g.lightTheme ? 0.08f : 0.10f));
+    // Labels need 14 px each; RAM's limit and the top always win.
+    for (float v = 0; v < a.top; v += a.step) {
+        float yy = u.gfx.Snap(padT + ph * (1 - v / a.top));
+        bool above = v > a.ram;
+        if (fabsf(yy - yRam) < 14 || (above && yy - padT < 14)) continue;
+        u.gfx.Fill(R(0, yy, pw, hair), v <= 0 ? C(t.border) : above ? Alpha(pf, 0.35f) : C(t.gridline));
+        AxisLabel(v, yy, pw + 6, padR - 6, false, TS_MICRO, above ? pf : C(t.text_3));
+    }
+    u.gfx.Fill(R(0, u.gfx.Snap(padT), pw, hair), Alpha(pf, 0.35f));
+    if (yRam - padT >= 13) AxisLabel(a.top, u.gfx.Snap(padT), pw + 6, padR - 6, true, TS_MICRO, pf);
+    // Where RAM ends and the page file area starts.
+    for (float x = 0; x < pw; x += 10) u.gfx.Fill(R(x, yRam - 0.5f, x + 6 > pw ? pw - x : 6, 1.5f), C(t.warning_icon));
+    AxisLabel(a.ram, yRam, pw + 6, padR - 6, false, TS_MICRO, C(t.warning));
+    if (yRam - padT >= 18) u.gfx.Text(L"Page file", R(4, padT + 1, 80, 16), TS_MICRO, pf, TF_VCENTER);
+    u.gfx.Text(L"RAM", R(4, yRam + 2, 80, 16), TS_MICRO, C(t.warning), TF_VCENTER);
 }
 
 void Chart(RectF r) {
     const ThemeColors& t = u.tc;
     int range = g.set.range;
     float span = (float)RANGE_SPAN[range];
-    const float padR = 34, padT = 10, padB = 20;
+    bool pf = ShowPageFile();
+    const float padR = pf ? 42.0f : 34.0f, padT = 10, padB = 20;
     float pw = r.w - padR, ph = r.h - padT - padB;
     if (pw < 40 || ph < 20) return;
 
@@ -277,23 +405,15 @@ void Chart(RectF r) {
     // Focus and hover region is the plot.
     AddHit(R(r.x, r.y, r.w, r.h), MakeId(K_GRAPH), 4, false, nullptr, g.hist.count >= 2);
     if (u.measuring) return;
+    u.graphPlotW = pw;
 
-    double total = g.mem.totalGB > 0 ? g.mem.totalGB : 16;
-    float ymax = (float)(ceil(total / 4.0) * 4.0);
-    if (ymax < 4) ymax = 4;
+    Axis axis = MakeAxis(pts, n, span, ph);
+    float ymax = axis.top;
+    const int* order = pf ? LINE_ORDER_PF : LINE_ORDER;
+    int lines = pf ? (int)CH_LINES : 3;
 
     u.gfx.Translate(r.x, r.y);
-    // Grid and labels
-    for (int i = 0; i <= 4; i++) {
-        float v = ymax * i / 4;
-        float yy = u.gfx.Snap(padT + ph * (1 - v / ymax));
-        u.gfx.Fill(R(0, yy, pw, u.gfx.Hair()), i == 0 ? C(t.border) : C(t.gridline));
-        wchar_t lab[16];
-        if (i == 4) Fmt(lab, 16, L"%d GB", (int)v);
-        else if (v == floorf(v)) Fmt(lab, 16, L"%d", (int)v);
-        else Fmt(lab, 16, L"%.1f", v);
-        u.gfx.Text(lab, R(pw + 6, yy - 8, padR - 6, 16), TS_MICRO, C(t.text_3), TF_VCENTER);
-    }
+    DrawAxis(axis, pw, ph, padT, padR);
     u.gfx.Text(RANGE_AXIS[range][0], R(0, r.h - 16, 80, 16), TS_MICRO, C(t.text_3), TF_VCENTER);
     u.gfx.Text(RANGE_AXIS[range][1], R(pw / 2 - 40, r.h - 16, 80, 16), TS_MICRO, C(t.text_3), TF_VCENTER | TF_CENTER);
     u.gfx.Text(L"Now", R(pw - 80, r.h - 16, 80, 16), TS_MICRO, C(t.text_3), TF_VCENTER | TF_RIGHT);
@@ -323,14 +443,22 @@ void Chart(RectF r) {
         while (end < n && !pts[end].gap) end++;
         const GPoint* seg = pts + start;
         int len = end - start;
-        ID2D1PathGeometry* area = SeriesPath(seg, len, 0, pw, span, padT, ph, ymax, true);
-        ID2D1PathGeometry* lu = SeriesPath(seg, len, 0, pw, span, padT, ph, ymax, false);
-        ID2D1PathGeometry* ls = SeriesPath(seg, len, 1, pw, span, padT, ph, ymax, false);
-        ID2D1PathGeometry* lm = SeriesPath(seg, len, 2, pw, span, padT, ph, ymax, false);
-        if (area) { u.gfx.FillGeometry(area, C(t.series_inuse_fill)); area->Release(); }
-        if (ls) { u.gfx.StrokeGeometry(ls, C(t.series_standby), 1.5f, u.gfx.dashStandby); ls->Release(); }
-        if (lm) { u.gfx.StrokeGeometry(lm, C(t.series_modified), 2.0f, u.gfx.dotModified); lm->Release(); }
-        if (lu) { u.gfx.StrokeGeometry(lu, C(t.series_inuse), 1.5f, u.gfx.round); lu->Release(); }
+        if (g.set.lines[CH_INUSE]) {
+            ID2D1PathGeometry* area = SeriesPath(seg, len, CH_INUSE, pw, span, padT, ph, ymax, true);
+            if (area) { u.gfx.FillGeometry(area, C(t.series_inuse_fill)); area->Release(); }
+        }
+        // Last in the order is drawn first, so the main lines end up on top.
+        for (int k = lines - 1; k >= 0; k--) {
+            int ch = order[k];
+            if (!g.set.lines[ch]) continue;
+            ID2D1PathGeometry* line = SeriesPath(seg, len, ch, pw, span, padT, ph, ymax, false);
+            if (!line) continue;
+            float lw;
+            ID2D1StrokeStyle* st;
+            LineStyle(ch, &lw, &st);
+            u.gfx.StrokeGeometry(line, LineColor(ch), lw, st);
+            line->Release();
+        }
         start = end;
     }
 
@@ -381,12 +509,13 @@ void Chart(RectF r) {
         const GPoint& p = pts[hp];
         hx = u.gfx.Snap(hx) + 0.5f;
         u.gfx.Line(hx, padT, hx, padT + ph, C(t.text_2), 1);
-        float vals[3] = { p.s, p.m, p.u };
-        uint32_t cols[3] = { t.series_standby, t.series_modified, t.series_inuse };
-        for (int i = 0; i < 3; i++) {
-            float yy = padT + ph * (1 - vals[i] / ymax);
+        int shown[CH_LINES], shownN = 0;
+        for (int k = 0; k < lines; k++) if (g.set.lines[order[k]]) shown[shownN++] = order[k];
+        for (int k = shownN - 1; k >= 0; k--) {
+            float yy = padT + ph * (1 - p.v[shown[k]] / ymax);
+            if (yy < padT) yy = padT;
             u.gfx.FillCircle(hx, yy, 3, C(t.surface));
-            u.gfx.StrokeCircle(hx, yy, 3, C(cols[i]), 1.5f);
+            u.gfx.StrokeCircle(hx, yy, 3, LineColor(shown[k]), 1.5f);
         }
         wchar_t clock[16], ago[40], when[64];
         {
@@ -407,19 +536,32 @@ void Chart(RectF r) {
         FormatAgoShort(p.t, ago, 40);
         Fmt(when, 64, L"%s \x00B7 %s", clock, ago);
 
-        float tw = 164;
-        TextSize ws = u.gfx.Measure(when, TS_CAPTION);
-        if (ws.w + 20 > tw) tw = ceilf(ws.w) + 20;
-        float th = 8 + 16 + 2 + 3 * 18 + 8;
+        // Wide enough for every row, always with a clear gap between the name and the value.
+        const float nameX = 28, valueGap = 24;
+        float inner = u.gfx.Measure(when, TS_CAPTION, 10000, TF_TABULAR).w;
+        wchar_t vals[CH_LINES][40];
+        for (int k = 0; k < shownN; k++) {
+            LineValue(p.v, shown[k], vals[k], 40);
+            float rw = nameX + u.gfx.Measure(LINE_NAMES[shown[k]], TS_CAPTION).w + valueGap
+                     + u.gfx.Measure(vals[k], TS_CAPTION_STRONG, 10000, TF_TABULAR).w;
+            if (rw > inner) inner = rw;
+        }
+        float th = 8 + 16 + 2 + shownN * 18 + 8;
         wchar_t freed[64] = L"";
         if (hoverMark >= 0) {
             wchar_t gb[32];
             FormatGB(g.hist.marks[hoverMark].freedGB, gb, 32);
             Fmt(freed, 64, L"Cleared \x00B7 freed %s", gb);
             th += 4 + 6 + 16;
+            float fw = 18 + u.gfx.Measure(freed, TS_CAPTION).w;
+            if (fw > inner) inner = fw;
         }
+        // Whole steps of 8, so the width doesn't twitch as the figures change.
+        float tw = ceilf((inner + 2 + 20) / 8) * 8;
+        if (tw < 168) tw = 168;
+        // To the right of the pointer, or the left. When neither side has room, the wider side.
         float left = hx + 12;
-        if (left + tw > r.w) left = hx - tw - 12;
+        if (left + tw > r.w) left = hx - 12 - tw >= 0 || hx > r.w / 2 ? hx - 12 - tw : r.w - tw;
         if (left < 0) left = 0;
         RectF tr = R(u.gfx.Snap(left), 4, tw, th);
         u.gfx.Shadow(tr, 6, 24, 8, Alpha(C(0x10161CFF), g.lightTheme ? 0.14f : 0.45f));
@@ -428,14 +570,11 @@ void Chart(RectF r) {
         float yy = tr.y + 8;
         u.gfx.Text(when, R(tr.x + 10, yy, tw - 20, 16), TS_CAPTION, C(t.text_2), TF_TABULAR);
         yy += 18;
-        const wchar_t* names[3] = { L"In use", L"Standby", L"Modified" };
-        float rv[3] = { p.u, p.s, p.m };
-        for (int i = 0; i < 3; i++) {
-            Swatch(tr.x + 10, yy + 5, i);
-            u.gfx.Text(names[i], R(tr.x + 38, yy, 80, 18), TS_CAPTION, C(t.text), TF_VCENTER);
-            wchar_t v[32];
-            FormatGB(rv[i], v, 32);
-            u.gfx.Text(v, R(tr.x + 10, yy, tw - 20, 18), TS_CAPTION_STRONG, C(t.text), TF_VCENTER | TF_RIGHT | TF_TABULAR);
+        for (int k = 0; k < shownN; k++) {
+            int ch = shown[k];
+            Swatch(tr.x + 10, yy + 5, ch);
+            u.gfx.Text(LINE_NAMES[ch], R(tr.x + 10 + nameX, yy, tw - 20 - nameX, 18), TS_CAPTION, C(t.text), TF_VCENTER);
+            u.gfx.Text(vals[k], R(tr.x + 10, yy, tw - 20, 18), TS_CAPTION_STRONG, C(t.text), TF_VCENTER | TF_RIGHT | TF_TABULAR);
             yy += 18;
         }
         if (freed[0]) {
@@ -458,16 +597,87 @@ float RangeButtonWidth() {
     return ceilf(w) + 10 + 6 + 12 + 8;
 }
 
+// The names under the chart. Click one to hide or show its line. With the page file view on, each
+// has its current value. Wraps to as many rows as needed; returns the height.
+float Legend(float x, float y, float w) {
+    const ThemeColors& t = u.tc;
+    bool pf = ShowPageFile();
+    const int* order = pf ? LINE_ORDER_PF : LINE_ORDER;
+    int lines = pf ? (int)CH_LINES : 3;
+    const float rowH = 20;
+    float cur[CH_COUNT] = { (float)g.mem.inUseGB, (float)g.mem.standbyGB, (float)g.mem.modifiedGB, (float)g.mem.commitGB,
+                            (float)g.mem.pfUsedGB, (float)g.mem.commitMaxGB, (float)g.mem.pfMaxGB };
+    float cx = x, cy = y, gap = pf ? 12.0f : 14.0f;
+    for (int k = 0; k <= lines; k++) {
+        bool marker = k == lines;
+        int ch = marker ? -1 : order[k];
+        const wchar_t* name = marker ? L"Clear" : LINE_NAMES[ch];
+        wchar_t v[40] = L"";
+        if (pf && !marker) LineValue(cur, ch, v, 40);
+        float sw = marker ? 18.0f : 26.0f;
+        float nw = u.gfx.Measure(name, TS_CAPTION).w;
+        float vw = v[0] ? u.gfx.Measure(v, TS_CAPTION_STRONG, 10000, TF_TABULAR).w + 5 : 0;
+        float iw = sw + nw + vw;
+        if (cx > x && cx + iw > x + w) { cx = x; cy += rowH; }
+        if (marker) {
+            DIcon(IC_MARKER, cx, cy + 4, 12, C(t.text_2));
+            DText(name, R(cx + sw, cy + 2, nw + 4, 16), TS_CAPTION, C(t.text_2), 0);
+        } else {
+            int id = MakeId(K_LINE, ch);
+            bool on = g.set.lines[ch];
+            RectF hit = R(cx - 4, cy, iw + 8, rowH);
+            AddHit(hit, id, 4, false, LINE_TIPS[ch], true);
+            if (!u.measuring) {
+                float hv = HoverT(id);
+                if (hv > 0) u.gfx.FillRR(hit, 4, Alpha(C(t.surface_2), hv));
+                Swatch(cx, cy + 6, ch, on ? 1.0f : 0.35f);
+                Color nc = on ? C(t.text_2) : C(t.disabled_text);
+                u.gfx.Text(name, R(cx + sw, cy + 2, nw + 4, 16), TS_CAPTION, nc, 0);
+                if (v[0]) u.gfx.Text(v, R(cx + sw + nw + 5, cy + 2, vw + 4, 16), TS_CAPTION_STRONG, on ? C(t.text) : C(t.disabled_text), TF_TABULAR);
+                if (!on) u.gfx.Fill(R(cx + sw, u.gfx.Snap(cy + 11), nw, 1), nc);   // struck through when hidden
+            }
+        }
+        cx += iw + gap;
+    }
+    return cy - y + rowH;
+}
+
+// Tick box beside the range dropdown.
+float PageFileButtonWidth() { return 8 + 14 + 6 + ceilf(u.gfx.Measure(L"Page file", TS_CAPTION_STRONG).w) + 10; }
+
+void PageFileButton(RectF b) {
+    const ThemeColors& t = u.tc;
+    int id = MakeId(K_PF_BTN);
+    bool none = g.mem.pfSizeGB <= 0;
+    AddHit(b, id, 6, none, none ? L"This PC has no page file" : L"Show the page file on the graph", true);
+    if (u.measuring) return;
+    float hv = none ? 0 : HoverT(id);
+    bool down = !none && u.pressed == id && u.hover == id;
+    bool on = ShowPageFile();
+    u.gfx.FillRR(b, 6, none ? C(t.disabled_bg) : down ? C(t.surface_3) : Lerp(C(t.surface), C(t.surface_2), hv));
+    u.gfx.StrokeRR(b, 6, none ? C(t.disabled_border) : C(t.control_border), u.gfx.Hair());
+    RectF box = R(b.x + 8, b.y + 7, 14, 14);
+    if (on) {
+        u.gfx.FillRR(box, 3, C(t.accent));
+        u.gfx.Icon(IC_CHECK, box.x + 2, box.y + 2, 10, C(t.on_accent));
+    } else {
+        u.gfx.StrokeRR(box, 3, none ? C(t.disabled_text) : C(t.border_strong), 1);
+    }
+    u.gfx.Text(L"Page file", R(box.r() + 6, b.y, b.r() - box.r() - 6, b.h), TS_CAPTION_STRONG, none ? C(t.disabled_text) : C(t.text), TF_VCENTER);
+}
+
 void GraphCard(RectF r) {
     const ThemeColors& t = u.tc;
     DFillRR(r, 8, C(t.surface));
     DStroke(r, 8, C(t.border), u.gfx.Hair());
     float x = r.x + 12, w = r.w - 24, y = r.y + 12;
-    DText(L"Usage over time", R(x, y, w, 28), TS_SUBTITLE, C(t.text), TF_VCENTER);
 
     // Range dropdown button
     float bw = RangeButtonWidth();
     RectF b = R(x + w - bw, y, bw, 28);
+    float pbw = PageFileButtonWidth();
+    DText(L"Usage over time", R(x, y, w - bw - pbw - 16, 28), TS_SUBTITLE, C(t.text), TF_VCENTER | TF_ELLIPSIS);
+    PageFileButton(R(b.x - 8 - pbw, y, pbw, 28));
     int id = MakeId(K_RANGE_BTN);
     AddHit(b, id, 6, false, L"Graph range", true);
     u.rangeBtn = R(b.x + u.ox, b.y + u.oy, b.w, b.h);
@@ -481,20 +691,13 @@ void GraphCard(RectF r) {
     }
 
     float chartY = y + 28 + 8;
-    float chartH = r.b() - 12 - 16 - 8 - chartY;
-    Chart(R(x, chartY, w, chartH));
-    // Legend
-    if (!u.measuring) {
-        float ly = r.b() - 12 - 16, lx = x;
-        const wchar_t* names[3] = { L"In use", L"Standby", L"Modified" };
-        for (int i = 0; i < 3; i++) {
-            Swatch(lx, ly + 4, i);
-            TextSize ts = u.gfx.Text(names[i], R(lx + 26, ly, 100, 16), TS_CAPTION, C(t.text_2), 0);
-            lx += 26 + ts.w + 16;
-        }
-        u.gfx.Icon(IC_MARKER, lx, ly + 2, 12, C(t.text_2));
-        u.gfx.Text(L"Clear", R(lx + 18, ly, 60, 16), TS_CAPTION, C(t.text_2), 0);
-    }
+    bool saved = u.measuring;
+    u.measuring = true;
+    float lh = Legend(x, 0, w);
+    u.measuring = saved;
+    float ly = r.b() - 10 - lh;
+    Chart(R(x, chartY, w, ly - 6 - chartY));
+    Legend(x, ly, w);
 }
 
 // ---------------------------------------------------------------- status card
@@ -594,7 +797,11 @@ float StatusCard(RectF r) {
         default:
             FormatGB(L.freedGB, gb, 32);
             Fmt(title, 96, L"Freed %s", gb);
-            Fmt(cap, 160, L"%s \x00B7 %s", ago, SourceName(L.src));
+            {
+                wchar_t pfc[64];
+                FormatPageFileChange(L.pfDeltaGB, L" \x00B7 page file ", pfc, 64);
+                Fmt(cap, 160, L"%s \x00B7 %s%s", ago, SourceName(L.src), pfc);
+            }
             rowH = ResultRow(x, y, w, IC_CHECK_CIRCLE, C(t.success), title, cap, MakeId(K_DETAILS), L"Details",
                              u.details ? IC_CHEVRON_UP : IC_CHEVRON_DOWN, BTN_GHOST, false);
             details = u.details && L.hasSteps;
@@ -669,7 +876,8 @@ void Footer(RectF r) {
     else lstrcpynW(v2, L"Off", 48);
     float x = r.x + 8;
     x += Chip(x, cy, MakeId(K_CHIP_TIMER), IC_TIMER, s.timerOn, v1, n1, L"Timer settings") + 8;
-    Chip(x, cy, MakeId(K_CHIP_THR), IC_THRESHOLD, s.thrOn, v2, L"Low-memory trigger", L"Low-memory settings");
+    Chip(x, cy, MakeId(K_CHIP_THR), IC_THRESHOLD, s.thrOn, v2,
+         LowMemoryOnlyAlerts() ? L"Low-memory alert" : L"Low-memory trigger", L"Low-memory settings");
     bool none = !s.timerOn && !s.thrOn;
     IconButton(R(r.r() - 12 - 32, cy - 16, 32, 32), MakeId(K_PAUSE), IC_PAUSE, 16, none,
                none ? L"Both triggers are off" : L"Pause automatic clearing");
@@ -743,14 +951,16 @@ void DrawMain(RectF body) {
 
     float footTop = u.H - 52;
     float midTop = y + 12, midBot = footTop - 12;
-    // Status card height first (measuring pass), then the graph takes what's left (at least 208).
+    // Status card height first (measuring pass), then the graph takes what's left. The page file view
+    // needs more room; the middle of the window scrolls when it doesn't fit.
     bool saved = u.measuring;
     u.measuring = true;
     float sh = StatusCard(R(x0, 0, cw, 0));
     u.measuring = saved;
     float avail = midBot - midTop;
     float gh = avail - 12 - sh;
-    if (gh < 208) gh = 208;
+    float minG = ShowPageFile() ? 300.0f : 208.0f;
+    if (gh < minG) gh = minG;
     u.mainContentH = gh + 12 + sh;
     u.midTop = midTop;
     u.midH = avail;

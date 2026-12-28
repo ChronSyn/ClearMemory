@@ -2,6 +2,7 @@
 #pragma once
 #include "../app.h"
 #include "../util.h"
+#include "../pagefile.h"
 #include "gfx.h"
 #include "theme_gen.h"
 
@@ -30,14 +31,34 @@ enum Kind {
     // graph range dropdown
     K_RANGE_BTN, K_RANGE_ITEM, K_RANGE_DISMISS,
     K_TITLE_STAT,   // title text checkboxes, index = TitleStat
+    K_PF_BTN,       // graph: show page file
+    K_LINE,         // graph: names under the chart, index = Channel
+    // page file settings
+    K_PF_MODE,      // index 0 = managed by Windows, 1 = custom size
+    K_PF_UNIT,      // index 0 = MB, 1 = GB
+    K_PF_TRACK, K_PF_HANDLE,   // track index 1 = the part past the free space; handle index 0 = minimum, 1 = maximum
+    K_PF_APPLY, K_PF_UNDO, K_PF_RESTART, K_PF_WINDOWS,
 };
-enum DialogKind { DLG_NONE, DLG_ELEVATE, DLG_CLOSE };
+enum DialogKind { DLG_NONE, DLG_ELEVATE, DLG_CLOSE, DLG_PF_APPLY, DLG_PF_RESTART };
 inline int MakeId(int kind, int idx = 0) { return (kind << 16) | (idx & 0xFFFF); }
 inline int KindOf(int id) { return id >> 16; }
 inline int IdxOf(int id) { return id & 0xFFFF; }
 
-enum Toggle { TG_STARTUP, TG_TIMER, TG_THR, TG_WS, TG_MOD, TG_P0, TG_SB, TG_NCLEAR, TG_NSKIP, TG_SSD, TG_SMOOTH, TG_COUNT };
-enum NumField { NUM_TIMER, NUM_COOLDOWN, NUM_COUNT };
+enum Toggle { TG_STARTUP, TG_TIMER, TG_THR, TG_WS, TG_MOD, TG_P0, TG_SB, TG_NCLEAR, TG_NSKIP, TG_SSD, TG_SMOOTH, TG_NCOMMIT, TG_COUNT };
+enum NumField { NUM_TIMER, NUM_COOLDOWN, NUM_PF_MIN, NUM_PF_MAX, NUM_COUNT };
+
+// Page file settings being edited. Nothing changes in Windows until Apply.
+struct PageFileEdit {
+    PageFileSetup now;       // as set in Windows
+    ULONGLONG loadedAt;      // tick of the last read; 0 = not read yet
+    bool custom;
+    int mb[2];               // chosen minimum and maximum
+    bool inMB;               // unit for the size boxes; GB otherwise
+    int drag;                // slider handle being dragged; -1 none, 2 = both at the same spot, not decided yet
+    float dragX;             // where that drag started
+};
+struct PageFileWarning { bool strong; bool blocks; wchar_t text[200]; };
+enum { MAX_PF_WARNINGS = 4 };
 
 struct Hit {
     RectF r;          // clipped, window coordinates
@@ -53,7 +74,7 @@ struct Hit {
 enum { MAX_HITS = 256, MAX_FOCUS = 128, FINE_LEN = 640 };
 
 // 100 ms samples for the smooth graph (kept only while the window is open).
-struct FineSample { ULONGLONG tick; float u, s, m; };
+struct FineSample { ULONGLONG tick; float v[CH_COUNT]; };
 
 struct Ui {
     HWND hwnd;
@@ -94,6 +115,7 @@ struct Ui {
     float scrollGrab;
 
     bool details;
+    float graphPlotW;        // width of the plot inside the graph's hit region
     float graphHoverF;       // hovered position across the plot, 0..1; -1 none
     bool rangeOpen;          // range dropdown
     int rangeHot;
@@ -124,8 +146,9 @@ struct Ui {
     float progressShown;
 
     int numEditing;          // NumField being typed into, or -1
-    wchar_t numBuf[8];
+    wchar_t numBuf[12];
     bool sliderDrag;
+    PageFileEdit pf;
 
     ITaskbarList3* taskbar;
     UINT taskbarButtonCreated;
@@ -201,6 +224,16 @@ void RemoveExclusion(int i);
 void CommitNumber();
 void SetNumber(int field, int value);
 int  NumberValue(int field);
+void NumberText(int field, wchar_t* out, int cap);
+void StepNumber(int field, int dir);
+void PfRefresh(bool reset);          // re-reads the Windows setting; keeps unsaved choices unless reset
+bool PfDirty();                      // choices differ from what's set in Windows
+int  PfTopMB();                      // right end of the slider: the drive's size
+int  PfLimitMB();                    // the most that fits: free space plus the current page file
+float PfPosition(int mb);            // 0..1 along the slider
+int  PfWarnings(PageFileWarning* out);
+bool PfCanApply();
+void PfDescribe(bool custom, int minMB, int maxMB, wchar_t* out, int cap);
 void NumberBounds(int field, int* lo, int* hi);
 void ShowToast(const wchar_t* text);
 void UpdateTitle();   // refreshes the window title (also the taskbar label and Alt+Tab)

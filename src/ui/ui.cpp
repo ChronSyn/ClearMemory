@@ -332,9 +332,230 @@ void NumberBounds(int field, int* lo, int* hi) {
     else { *lo = 1; *hi = 120; }
 }
 
-int NumberValue(int field) { return field == NUM_TIMER ? g.set.timerVal : g.set.cooldown; }
+// ---------------------------------------------------------------- page file settings
+void PfRefresh(bool reset) {
+    PageFileEdit& p = u.pf;
+    ULONGLONG now = GetTickCount64();
+    if (!reset && p.loadedAt && now - p.loadedAt < 1000) return;
+    bool keep = !reset && p.loadedAt && PfDirty();
+    PageFileLoad(&p.now);
+    p.loadedAt = now;
+    if (keep) return;
+    p.custom = p.now.custom;
+    if (p.now.custom) {
+        p.mb[0] = p.now.minMB;
+        p.mb[1] = p.now.maxMB;
+        return;
+    }
+    // Starting point for a custom size: the current size up to the most Windows would use, in whole GB.
+    int most = (int)p.now.managedMaxGB * 1024, least = (int)(p.now.sizeGB + 0.5) * 1024;
+    if (most < 1024) most = 1024;
+    if (least < 1024) least = 1024;
+    int limit = PfLimitMB();
+    if (most < least) most = least;
+    p.mb[0] = least < limit ? least : limit;
+    p.mb[1] = most < limit ? most : limit;
+}
+
+bool PfDirty() {
+    const PageFileEdit& p = u.pf;
+    if (p.custom != p.now.custom) return true;
+    return p.custom && (p.mb[0] != p.now.minMB || p.mb[1] != p.now.maxMB);
+}
+
+int PfTopMB() {
+    double mb = floor(u.pf.now.driveGB) * 1024;
+    if (mb < 2048) mb = 2048;
+    return mb > PF_MAX_MB ? PF_MAX_MB : (int)mb;
+}
+
+int PfLimitMB() {
+    double room = u.pf.now.freeGB + u.pf.now.sizeGB;   // the current page file's space gets reused
+    double mb = room >= 1 ? floor(room) * 1024 : floor(room * 1024);
+    if (mb < PF_MIN_MB) mb = PF_MIN_MB;
+    int top = PfTopMB();
+    return mb > top ? top : (int)mb;
+}
+
+// The slider's scale: every doubling takes the same distance, so small sizes are easy to pick.
+static const int PF_SLIDER_MIN = 256;
+
+float PfPosition(int mb) {
+    if (mb <= PF_SLIDER_MIN) return 0;
+    int top = PfTopMB();
+    if (mb >= top) return 1;
+    return logf((float)mb / PF_SLIDER_MIN) / logf((float)top / PF_SLIDER_MIN);
+}
+
+// Step between slider positions around a size.
+static int PfStep(int mb) {
+    return mb < 1024 ? 256 : mb < 4096 ? 512 : mb < 32 * 1024 ? 1024 : mb < 64 * 1024 ? 2048
+         : mb < 256 * 1024 ? 4096 : mb < 512 * 1024 ? 8192 : mb < 2048 * 1024 ? 16384 : 65536;
+}
+
+static int PfFromPosition(float t) {
+    int top = PfTopMB();
+    if (t >= 1) return top;
+    if (t < 0) t = 0;
+    int mb = (int)(PF_SLIDER_MIN * expf(t * logf((float)top / PF_SLIDER_MIN)) + 0.5f);
+    int st = PfStep(mb);
+    mb = (mb + st / 2) / st * st;
+    return mb < PF_SLIDER_MIN ? PF_SLIDER_MIN : mb > top ? top : mb;
+}
+
+// Sets one end. The other end moves along if it would otherwise be passed.
+static void PfSet(int which, int mb) {
+    PageFileEdit& p = u.pf;
+    int limit = PfLimitMB();
+    if (mb < PF_MIN_MB) mb = PF_MIN_MB;
+    if (mb > limit) mb = limit;
+    p.mb[which] = mb;
+    if (which == 0 && p.mb[1] < mb) p.mb[1] = mb;
+    if (which == 1 && p.mb[0] > mb) p.mb[0] = mb;
+    Invalidate();
+}
+
+// The next multiple of a step above or below.
+static int NextStep(int mb, int step, int dir) {
+    return dir > 0 ? (mb / step + 1) * step : ((mb + step - 1) / step - 1) * step;
+}
+
+static void PfMoveHandle(int which, int dir, int count) {
+    int mb = u.pf.mb[which], top = PfTopMB();
+    for (int i = 0; i < count; i++) {
+        mb = NextStep(mb, PfStep(dir < 0 && mb > PF_SLIDER_MIN ? mb - 1 : mb), dir);
+        if (mb < PF_SLIDER_MIN) mb = PF_SLIDER_MIN;
+        if (mb > top) mb = top;
+    }
+    PfSet(which, mb);
+}
+
+static void PfDragTo(float x) {
+    PageFileEdit& p = u.pf;
+    const Hit* h = FindHit(MakeId(K_PF_TRACK));
+    if (!h || p.drag < 0) return;
+    if (p.drag == 2) {   // both handles share a spot: the first movement decides which one is meant
+        if (fabsf(x - p.dragX) < 2) return;
+        p.drag = x < p.dragX ? 0 : 1;
+        u.focus = u.pressed = MakeId(K_PF_HANDLE, p.drag);
+    }
+    PfSet(p.drag, PfFromPosition((x - h->full.x - 9) / (h->full.w - 18)));
+}
+
+static void PfStartDrag(float x) {
+    PageFileEdit& p = u.pf;
+    const Hit* h = FindHit(MakeId(K_PF_TRACK));
+    if (!h) return;
+    float w = h->full.w - 18, at[2];
+    for (int i = 0; i < 2; i++) at[i] = h->full.x + 9 + PfPosition(p.mb[i]) * w;
+    p.dragX = x;
+    bool on = fabsf(x - at[0]) <= 10 || fabsf(x - at[1]) <= 10;   // on a handle, not the track
+    if (at[1] - at[0] < 4 && on) p.drag = 2;
+    else p.drag = fabsf(x - at[0]) < fabsf(x - at[1]) || (at[1] - at[0] < 4 && x < at[0]) ? 0 : 1;
+    int id = MakeId(K_PF_HANDLE, p.drag == 0 ? 0 : 1);
+    SetFocusId(id);
+    u.pressed = id;
+    SetCapture(u.hwnd);
+    if (!on) PfDragTo(x);
+}
+
+int PfWarnings(PageFileWarning* out) {
+    const PageFileEdit& p = u.pf;
+    int n = 0;
+    double minGB = p.mb[0] / 1024.0, maxGB = p.custom ? p.mb[1] / 1024.0 : p.now.managedMaxGB;
+    double room = p.now.freeGB + p.now.sizeGB;   // the current page file's space gets reused
+    wchar_t a[32], b[32], drive = (wchar_t)(L'A' + p.now.drive);
+    // Committed memory has to fit in RAM plus the page file.
+    if (g.mem.valid && g.mem.commitGB >= 0.9 * (g.mem.totalGB + maxGB)) {
+        FormatGB(g.mem.commitGB, a, 32);
+        FormatGB(g.mem.totalGB + maxGB, b, 32);
+        PageFileWarning& w = out[n++];
+        w.strong = true; w.blocks = false;
+        Fmt(w.text, 200, L"Apps could run out of memory. Committed memory is %s now, and RAM plus this maximum is %s.", a, b);
+    }
+    if (!p.custom) return n;
+    if (minGB > room) {
+        FormatGB(room, a, 32);
+        PageFileWarning& w = out[n++];
+        w.strong = w.blocks = true;
+        Fmt(w.text, 200, L"The minimum doesn\x2019t fit. %c: has room for %s.", drive, a);
+    } else if (maxGB > room) {
+        FormatGB(room, a, 32);
+        PageFileWarning& w = out[n++];
+        w.strong = true; w.blocks = false;
+        Fmt(w.text, 200, L"The page file can\x2019t reach this maximum. %c: has room for %s.", drive, a);
+    } else if (maxGB > room * 0.9) {
+        FormatGB(room - maxGB, a, 32);
+        PageFileWarning& w = out[n++];
+        w.strong = true; w.blocks = false;
+        Fmt(w.text, 200, L"At its maximum, the page file would use over 90%% of the space available on %c:, leaving %s free.", drive, a);
+    }
+    if (g.mem.valid && maxGB > g.mem.totalGB * 3 && maxGB > 4) {
+        PageFileWarning& w = out[n++];
+        w.strong = w.blocks = false;
+        lstrcpynW(w.text, L"This is more than three times your RAM, the most Windows would use itself.", 200);
+    }
+    if (p.mb[0] < 1024 && n < MAX_PF_WARNINGS) {
+        PageFileWarning& w = out[n++];
+        w.strong = w.blocks = false;
+        lstrcpynW(w.text, p.mb[0] < 200 ? L"With a minimum under 200 MB, Windows may not be able to record details if it crashes."
+                                        : L"With a small minimum, Windows has to enlarge the page file more often.", 200);
+    }
+    return n;
+}
+
+bool PfCanApply() {
+    if (!g.elevated || u.pf.now.count != 1 || !PfDirty()) return false;
+    PageFileWarning w[MAX_PF_WARNINGS];
+    int n = PfWarnings(w);
+    for (int i = 0; i < n; i++) if (w[i].blocks) return false;
+    return true;
+}
+
+// "Managed by Windows" or "16 GB to 128 GB"
+void PfDescribe(bool custom, int minMB, int maxMB, wchar_t* out, int cap) {
+    if (!custom) { lstrcpynW(out, L"managed by Windows", cap); return; }
+    wchar_t a[24], b[24];
+    FormatMB(minMB, a, 24);
+    FormatMB(maxMB, b, 24);
+    Fmt(out, cap, L"%s to %s", a, b);
+}
+
+static void PfApply() {
+    wchar_t err[160];
+    PageFileEdit& p = u.pf;
+    if (!PageFileApply(p.now, p.custom, p.mb[0], p.mb[1], err, 160)) {
+        ShowToast(err);
+        return;
+    }
+    PfRefresh(true);
+    if (p.now.restartPending) OpenDialog(DLG_PF_RESTART);
+    else ShowToast(L"The page file is back to the size Windows started with.");
+}
+
+// ---------------------------------------------------------------- number boxes
+int NumberValue(int field) {
+    if (field == NUM_PF_MIN || field == NUM_PF_MAX) return u.pf.mb[field - NUM_PF_MIN];
+    return field == NUM_TIMER ? g.set.timerVal : g.set.cooldown;
+}
+
+void NumberText(int field, wchar_t* out, int cap) {
+    int v = NumberValue(field);
+    bool gb = (field == NUM_PF_MIN || field == NUM_PF_MAX) && !u.pf.inMB;
+    if (!gb) { Fmt(out, cap, L"%d", v); return; }
+    if (v % 1024 == 0) { Fmt(out, cap, L"%d", v / 1024); return; }
+    Fmt(out, cap, L"%.2f", v / 1024.0);
+    int n = lstrlenW(out);
+    if (n && out[n - 1] == L'0') out[n - 1] = 0;
+}
+
+void StepNumber(int field, int dir) {
+    if (field == NUM_PF_MIN || field == NUM_PF_MAX) SetNumber(field, NextStep(NumberValue(field), u.pf.inMB ? 256 : 1024, dir));
+    else SetNumber(field, NumberValue(field) + dir);
+}
 
 void SetNumber(int field, int v) {
+    if (field == NUM_PF_MIN || field == NUM_PF_MAX) { PfSet(field - NUM_PF_MIN, v); return; }
     int lo, hi;
     NumberBounds(field, &lo, &hi);
     if (v < lo) v = lo;
@@ -349,9 +570,18 @@ void CommitNumber() {
     int f = u.numEditing;
     u.numEditing = -1;
     if (u.numBuf[0]) {
-        int v = 0;
-        for (const wchar_t* p = u.numBuf; *p; p++) v = v * 10 + (*p - L'0');
-        SetNumber(f, v);
+        double v = 0, place = 0;
+        for (const wchar_t* p = u.numBuf; *p; p++) {
+            if (*p == L'.') place = 1;
+            else if (place > 0) { place /= 10; v += (*p - L'0') * place; }
+            else v = v * 10 + (*p - L'0');
+        }
+        bool size = f == NUM_PF_MIN || f == NUM_PF_MAX;
+        wchar_t was[16];
+        NumberText(f, was, 16);
+        if (size && lstrcmpW(was, u.numBuf) == 0) { Invalidate(); return; }   // unchanged: keep the exact size
+        if (size && !u.pf.inMB) v *= 1024;
+        SetNumber(f, v > PF_MAX_MB ? PF_MAX_MB : (int)(v + 0.5));
     }
     Invalidate();
 }
@@ -408,6 +638,7 @@ void OpenSettings(int anchor) {
         u.scroll = 0;
         StrListFree(&u.running);
         ListRunningProcesses(&u.running);
+        PfRefresh(true);
     }
     u.scrollAnchor = anchor;
     u.focus = anchor == 1 ? MakeId(K_TOGGLE, TG_TIMER) : MakeId(K_BACK);
@@ -549,6 +780,7 @@ static void DoToggle(int tg) {
     case TG_SB: s.ops[STEP_SB] = !s.ops[STEP_SB]; break;
     case TG_NCLEAR: s.notifyClear = !s.notifyClear; break;
     case TG_NSKIP: s.notifySkip = !s.notifySkip; break;
+    case TG_NCOMMIT: s.notifyCommit = !s.notifyCommit; break;
     case TG_SSD: s.ssdFriendly = !s.ssdFriendly; break;
     case TG_SMOOTH: s.smoothGraph = !s.smoothGraph; break;
     }
@@ -598,6 +830,10 @@ void Activate(int id) {
         u.focus = MakeId(K_RANGE_BTN);
         break;
     case K_RANGE_DISMISS: u.rangeOpen = false; break;
+    case K_PF_BTN: g.set.pageFile = !g.set.pageFile; u.focus = id; OnSettingChanged(); break;
+    case K_LINE:
+        if (i >= 0 && i < CH_LINES) { g.set.lines[i] = !g.set.lines[i]; u.focus = id; OnSettingChanged(); }
+        break;
     case K_TITLE_STAT:
         if (i >= 0 && i < TITLE_STATS) { g.set.title[i] = !g.set.title[i]; u.focus = id; OnSettingChanged(); }
         break;
@@ -650,8 +886,8 @@ void Activate(int id) {
         break;
     }
     case K_NUM: SetFocusId(id); break;
-    case K_NUM_DEC: CommitNumber(); SetNumber(i, NumberValue(i) - 1); break;
-    case K_NUM_INC: CommitNumber(); SetNumber(i, NumberValue(i) + 1); break;
+    case K_NUM_DEC: CommitNumber(); StepNumber(i, -1); break;
+    case K_NUM_INC: CommitNumber(); StepNumber(i, 1); break;
     case K_UNIT:
         if (g.set.timerUnit != i) {
             g.set.timerUnit = i;
@@ -660,6 +896,12 @@ void Activate(int id) {
             ResetTimer();
         }
         break;
+    case K_PF_MODE: CommitNumber(); u.pf.custom = i == 1; u.focus = id; break;
+    case K_PF_UNIT: CommitNumber(); u.pf.inMB = i == 0; u.focus = id; break;
+    case K_PF_UNDO: PfRefresh(true); u.focus = MakeId(K_PF_MODE, u.pf.custom ? 1 : 0); break;
+    case K_PF_APPLY: CommitNumber(); if (PfCanApply()) OpenDialog(DLG_PF_APPLY); break;
+    case K_PF_RESTART: OpenDialog(DLG_PF_RESTART); break;
+    case K_PF_WINDOWS: PageFileOpenWindowsSettings(u.hwnd); break;
     case K_EX_REMOVE: RemoveExclusion(i); break;
     case K_EX_INPUT: SetFocusId(id); break;
     case K_EX_ADD: AddExclusionFromEdit(); break;
@@ -720,7 +962,8 @@ void OpenDialog(int kind) {
     u.dialog = kind;
     u.dialogCheck = false;
     u.dialogAnimStart = NowSec();
-    u.focus = MakeId(K_DLG_PRIMARY);
+    // Restarting the PC shouldn't be one stray Enter away.
+    u.focus = MakeId(kind == DLG_PF_RESTART ? K_DLG_SECONDARY : K_DLG_PRIMARY);
     u.focusVisible = false;
     if (u.hwnd && GetFocus() != u.hwnd) SetFocus(u.hwnd);
     Invalidate();
@@ -737,6 +980,15 @@ void DialogResult(int choice) {
         if (remember && choice == 2) g.set.elevateMode = ELEVATE_NEVER;
         if (remember) SettingsSave(&g.set);
         if (choice == 1) RestartElevated();
+    } else if (kind == DLG_PF_APPLY) {
+        u.focus = MakeId(K_PF_MODE, u.pf.custom ? 1 : 0);
+        if (choice == 1) PfApply();
+    } else if (kind == DLG_PF_RESTART) {
+        u.focus = MakeId(K_PF_MODE, u.pf.custom ? 1 : 0);
+        if (choice == 1) {
+            SettingsSave(&g.set);
+            if (!RestartWindows()) ShowToast(L"Windows couldn\x2019t restart. Restart it from the Start menu.");
+        }
     } else if (kind == DLG_CLOSE) {
         if (choice == 0) return;   // cancelled: keep the window open
         if (remember) { g.set.closeAction = choice == 1 ? CLOSE_TRAY : CLOSE_EXIT; SettingsSave(&g.set); }
@@ -1118,22 +1370,29 @@ static bool OnKey(WPARAM vk, bool fromEdit) {
             wchar_t ch = (wchar_t)(vk >= VK_NUMPAD0 ? L'0' + (vk - VK_NUMPAD0) : vk);
             if (u.numEditing != fi) { u.numEditing = fi; u.numBuf[0] = 0; }
             int n = lstrlenW(u.numBuf);
-            if (n < 3) { u.numBuf[n] = ch; u.numBuf[n + 1] = 0; }
+            if (n < (fi >= NUM_PF_MIN ? 8 : 3)) { u.numBuf[n] = ch; u.numBuf[n + 1] = 0; }
+            Invalidate();
+            return true;
+        }
+        if ((vk == VK_OEM_PERIOD || vk == VK_DECIMAL || vk == VK_OEM_COMMA) && fi >= NUM_PF_MIN && !u.pf.inMB) {
+            if (u.numEditing != fi) { u.numEditing = fi; u.numBuf[0] = 0; }
+            int n = lstrlenW(u.numBuf);
+            if (n < 8 && !wcschr(u.numBuf, L'.')) { u.numBuf[n] = L'.'; u.numBuf[n + 1] = 0; }
             Invalidate();
             return true;
         }
         if (vk == VK_BACK) {
-            if (u.numEditing != fi) { u.numEditing = fi; Fmt(u.numBuf, 8, L"%d", NumberValue(fi)); }
+            if (u.numEditing != fi) { u.numEditing = fi; NumberText(fi, u.numBuf, 12); }
             int n = lstrlenW(u.numBuf);
             if (n) u.numBuf[n - 1] = 0;
             Invalidate();
             return true;
         }
         if (vk == VK_RETURN) { CommitNumber(); return true; }
-        if (vk == VK_UP || vk == VK_DOWN) { CommitNumber(); SetNumber(fi, NumberValue(fi) + (vk == VK_UP ? 1 : -1)); return true; }
+        if (vk == VK_UP || vk == VK_DOWN) { CommitNumber(); StepNumber(fi, vk == VK_UP ? 1 : -1); return true; }
     }
     if (vk == VK_SPACE || vk == VK_RETURN) {
-        if (u.focus && fk != K_GRAPH && fk != K_SLIDER) {
+        if (u.focus && fk != K_GRAPH && fk != K_SLIDER && fk != K_PF_HANDLE) {
             const Hit* h = FindHit(u.focus);
             if (!h || !h->disabled) Activate(u.focus);
         }
@@ -1143,7 +1402,7 @@ static bool OnKey(WPARAM vk, bool fromEdit) {
     if (left || right || vk == VK_HOME || vk == VK_END) {
         int d = left ? -1 : right ? 1 : 0;
         switch (fk) {
-        case K_RANGE: case K_THEME: case K_UNIT: case K_STORE: case K_ELEV: case K_CLOSEACT: {
+        case K_RANGE: case K_THEME: case K_UNIT: case K_STORE: case K_ELEV: case K_CLOSEACT: case K_PF_MODE: case K_PF_UNIT: {
             int n = fk == K_RANGE ? 4 : (fk == K_THEME || fk == K_ELEV || fk == K_CLOSEACT) ? 3 : 2;
             int ni = vk == VK_HOME ? 0 : vk == VK_END ? n - 1 : (fi + d + n) % n;
             const Hit* h = FindHit(MakeId(fk, ni));
@@ -1152,6 +1411,11 @@ static bool OnKey(WPARAM vk, bool fromEdit) {
             Activate(MakeId(fk, ni));
             return true;
         }
+        case K_PF_HANDLE:
+            if (vk == VK_HOME) PfSet(fi, PF_SLIDER_MIN);
+            else if (vk == VK_END) PfSet(fi, PfTopMB());
+            else PfMoveHandle(fi, (vk == VK_LEFT || vk == VK_DOWN) ? -1 : 1, shift ? 4 : 1);
+            return true;
         case K_SLIDER: {
             int v = vk == VK_HOME ? 5 : vk == VK_END ? 50 : g.set.thr + d * (shift ? 5 : 1);
             if (v < 5) v = 5;
@@ -1320,9 +1584,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (MemQuery(&gUiReader, &m)) {
                 FineSample& f = u.fine[u.fineHead];
                 f.tick = GetTickCount64();
-                f.u = (float)m.inUseGB;
-                f.s = (float)m.standbyGB;
-                f.m = (float)m.modifiedGB;
+                MemToChannels(m, f.v);
                 u.fineHead = (u.fineHead + 1) % FINE_LEN;
                 if (u.fineCount < FINE_LEN) u.fineCount++;
             }
@@ -1342,6 +1604,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         float x = u.mouse.x / u.scale, y = u.mouse.y / u.scale;
         if (u.sliderDrag) { SliderFromX(x); return 0; }
+        if (u.pf.drag >= 0) { PfDragTo(x); return 0; }
         if (u.scrollDrag) {
             float track = u.viewH, thumb = track * track / u.contentH;
             if (thumb < 24) thumb = 24;
@@ -1354,7 +1617,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (h && h->disabled && h->tip) id = h->id;  // show tooltips on disabled controls
         if (id != u.hover) SetHover(id);
         if (h && KindOf(h->id) == K_GRAPH) {
-            float pw = h->r.w - 34;
+            float pw = u.graphPlotW > 0 ? u.graphPlotW : h->r.w - 34;
             float f = (x - h->r.x) / pw;
             if (f < 0) f = 0;
             if (f > 1) f = 1;
@@ -1386,6 +1649,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (k == K_EX_INPUT || k == K_PICK_FILTER) { SetFocusId(h->id); return 0; }
         if (GetFocus() != hwnd) SetFocus(hwnd);
         if (k == K_SLIDER) { SetFocusId(h->id); u.sliderDrag = true; SetCapture(hwnd); SliderFromX(x); u.pressed = h->id; return 0; }
+        if (k == K_PF_TRACK || k == K_PF_HANDLE) { PfStartDrag(x); return 0; }
         if (k == K_SCROLLBAR) {
             float track = u.viewH, thumb = track * track / u.contentH;
             if (thumb < 24) thumb = 24;
@@ -1409,7 +1673,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: {
         float x = GET_X_LPARAM(lp) / u.scale, y = GET_Y_LPARAM(lp) / u.scale;
         bool hadCapture = GetCapture() == hwnd;
+        bool pfDrag = u.pf.drag >= 0;   // releasing the capture ends the drag
         if (hadCapture) ReleaseCapture();
+        if (pfDrag) { u.pf.drag = -1; u.pressed = 0; Invalidate(); return 0; }
         if (u.sliderDrag) { u.sliderDrag = false; u.pressed = 0; Invalidate(); return 0; }
         if (u.scrollDrag) { u.scrollDrag = false; return 0; }
         int p = u.pressed;
@@ -1430,6 +1696,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CAPTURECHANGED:
         u.sliderDrag = false;
+        u.pf.drag = -1;
         u.scrollDrag = false;
         return 0;
     case WM_MOUSEWHEEL: {
@@ -1556,6 +1823,8 @@ void UiShow() {
     u.toast[0] = 0;
     u.exError[0] = 0;
     u.dialog = DLG_NONE;
+    u.pf.drag = -1;
+    u.pf.loadedAt = 0;
     for (int i = 0; i < TG_COUNT; i++) u.toggleAnim[i] = -1;
 
     // Placement: remembered position, else bottom-right of the primary work area.

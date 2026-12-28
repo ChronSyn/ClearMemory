@@ -20,6 +20,20 @@ struct SYSTEM_MEMORY_LIST_INFORMATION_ {
 
 static PFN_NtQuerySystemInformation pNtQuery;
 static PFN_NtSetSystemInformation pNtSet;
+// PERFORMANCE_INFORMATION / ENUM_PAGE_FILE_INFORMATION from psapi.h. Both functions live in kernel32
+// from Windows 7 and need no administrator rights.
+struct PerfInfo_ {
+    DWORD cb;
+    SIZE_T CommitTotal, CommitLimit, CommitPeak, PhysicalTotal, PhysicalAvailable, SystemCache;
+    SIZE_T KernelTotal, KernelPaged, KernelNonpaged, PageSize;
+    DWORD HandleCount, ProcessCount, ThreadCount;
+};
+struct PageFileInfo_ { DWORD cb; DWORD Reserved; SIZE_T TotalSize, TotalInUse, PeakUsage; };
+typedef BOOL (WINAPI *PFN_PageFileCb)(LPVOID, PageFileInfo_*, LPCWSTR);
+typedef BOOL (WINAPI *PFN_GetPerformanceInfo)(PerfInfo_*, DWORD);
+typedef BOOL (WINAPI *PFN_EnumPageFilesW)(PFN_PageFileCb, LPVOID);
+static PFN_GetPerformanceInfo pPerfInfo;
+static PFN_EnumPageFilesW pEnumPageFiles;
 static double gPageGB;
 static bool gNtListsBroken;   // query failed once (no privilege or WOW64 layout); use PDH
 
@@ -28,6 +42,11 @@ void MemInit() {
     if (nt) {
         pNtQuery = (PFN_NtQuerySystemInformation)(void*)GetProcAddress(nt, "NtQuerySystemInformation");
         pNtSet = (PFN_NtSetSystemInformation)(void*)GetProcAddress(nt, "NtSetSystemInformation");
+    }
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (k32) {
+        pPerfInfo = (PFN_GetPerformanceInfo)(void*)GetProcAddress(k32, "K32GetPerformanceInfo");
+        pEnumPageFiles = (PFN_EnumPageFilesW)(void*)GetProcAddress(k32, "K32EnumPageFilesW");
     }
     SYSTEM_INFO si;
     GetSystemInfo(&si);
@@ -123,6 +142,154 @@ static double PdhBytes(MemReader* r, int i) {
     return v.doubleValue;
 }
 
+// ---------------------------------------------------------------- page files
+static int DriveIndex(const wchar_t* path) {
+    const wchar_t* c = path;
+    while (*c && *c != L':') c++;
+    if (*c != L':' || c == path) return -1;
+    wchar_t d = c[-1];
+    if (d >= L'a' && d <= L'z') return d - L'a';
+    if (d >= L'A' && d <= L'Z') return d - L'A';
+    return -1;
+}
+
+int SystemDriveIndex() {
+    wchar_t dir[MAX_PATH] = L"";
+    GetWindowsDirectoryW(dir, MAX_PATH);
+    int i = DriveIndex(dir);
+    return i < 0 ? 2 : i;
+}
+
+static BOOL WINAPI AddPageFile(LPVOID ctx, PageFileInfo_* info, LPCWSTR name) {
+    PageFiles* f = (PageFiles*)ctx;
+    // swapfile.sys is a separate file for Store apps, not part of the page file size set in Windows.
+    int n = name ? lstrlenW(name) : 0;
+    if (n >= 12 && lstrcmpiW(name + n - 12, L"swapfile.sys") == 0) return TRUE;
+    int d = name ? DriveIndex(name) : -1;
+    f->size[d < 0 ? SystemDriveIndex() : d] += (double)info->TotalSize * gPageGB;
+    f->usedGB += (double)info->TotalInUse * gPageGB;
+    return TRUE;
+}
+
+bool DriveSpace(int drive, double* totalGB, double* freeGB) {
+    wchar_t root[4] = { (wchar_t)(L'A' + drive), L':', L'\\', 0 };
+    ULARGE_INTEGER total, avail;
+    if (!GetDiskFreeSpaceExW(root, nullptr, &total, &avail)) return false;
+    const double GB = 1024.0 * 1024.0 * 1024.0;
+    *totalGB = (double)total.QuadPart / GB;
+    *freeGB = (double)avail.QuadPart / GB;
+    return true;
+}
+
+// Microsoft's documented maximum when Windows manages the size: three times RAM or 4 GB, whichever
+// is larger, but no more than an eighth of the drive.
+double ManagedMaxGB(int drive, double ramGB) {
+    double most = ramGB * 3 > 4 ? ramGB * 3 : 4, total, avail;
+    if (DriveSpace(drive, &total, &avail) && most > total / 8) most = total / 8;
+    return most;
+}
+
+static bool AllDigits(const wchar_t* s) {
+    if (!*s) return false;
+    for (; *s; s++) if (*s < L'0' || *s > L'9') return false;
+    return true;
+}
+
+int ReadPageFileEntries(PageFileEntry* out, int cap) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
+                      0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+    wchar_t buf[2048];
+    DWORD type = 0, cb = sizeof(buf) - 2 * sizeof(wchar_t);
+    LONG rc = RegQueryValueExW(k, L"PagingFiles", nullptr, &type, (BYTE*)buf, &cb);
+    RegCloseKey(k);
+    if (rc != ERROR_SUCCESS || (type != REG_MULTI_SZ && type != REG_SZ)) return 0;
+    buf[cb / sizeof(wchar_t)] = 0;
+    buf[cb / sizeof(wchar_t) + 1] = 0;
+    int n = 0;
+    for (wchar_t* e = buf; *e && n < cap; ) {
+        wchar_t* next = e + lstrlenW(e) + 1;
+        // Take the numbers off the end; the path may contain spaces.
+        double num[2] = { 0, 0 };   // maximum, minimum
+        for (int i = 0; i < 2; i++) {
+            wchar_t* sp = nullptr;
+            for (wchar_t* c = e; *c; c++) if (*c == L' ') sp = c;
+            if (!sp || !AllDigits(sp + 1)) break;
+            double v = 0;
+            for (wchar_t* c = sp + 1; *c; c++) v = v * 10 + (*c - L'0');
+            num[i] = v;
+            *sp = 0;
+        }
+        if (*e) {
+            PageFileEntry& f = out[n++];
+            lstrcpynW(f.path, e, MAX_PATH);
+            f.drive = DriveIndex(e);
+            f.minMB = num[1];
+            f.maxMB = num[0] > num[1] ? num[0] : num[1];
+        }
+        e = next;
+    }
+    return n;
+}
+
+void QueryPageFiles(PageFiles* f) {
+    ZeroMemory(f, sizeof(*f));
+    if (pEnumPageFiles) pEnumPageFiles(AddPageFile, f);
+}
+
+// The maximum size set for each drive, in GB.
+static void ReadPageFileSettings(double ramGB, double max[26]) {
+    for (int i = 0; i < 26; i++) max[i] = 0;
+    PageFileEntry e[16];
+    int n = ReadPageFileEntries(e, 16);
+    for (int i = 0; i < n; i++) {
+        int d = e[i].drive < 0 ? SystemDriveIndex() : e[i].drive;
+        max[d] += e[i].maxMB > 0 ? e[i].maxMB / 1024.0 : ManagedMaxGB(d, ramGB);
+    }
+}
+
+static void SetPageFileStats(MemReader* r, const PageFiles& f, MemStats* out) {
+    ULONGLONG now = GetTickCount64();
+    if (!r->pfSetAt || now - r->pfSetAt >= 1000) {
+        r->pfSetAt = now;
+        ReadPageFileSettings(out->totalGB, r->pfSet);
+    }
+    out->pfUsedGB = f.usedGB;
+    out->pfSizeGB = out->pfMaxGB = 0;
+    double grow = 0;
+    for (int i = 0; i < 26; i++) {
+        // A smaller or removed setting only applies after a restart, so never go below the current size.
+        double most = r->pfSet[i] > f.size[i] ? r->pfSet[i] : f.size[i];
+        out->pfSizeGB += f.size[i];
+        out->pfMaxGB += most;
+        double total, avail;
+        if (f.size[i] > 0 && most > f.size[i]) {
+            double g = most - f.size[i];
+            if (DriveSpace(i, &total, &avail) && g > avail) g = avail;
+            grow += g;
+        }
+    }
+    out->commitRoomGB = out->commitLimitGB + grow;
+    out->commitMaxGB = out->totalGB + out->pfMaxGB;
+}
+
+static void QueryCommit(MemReader* r, const MEMORYSTATUSEX& ms, MemStats* out) {
+    PerfInfo_ pi;
+    ZeroMemory(&pi, sizeof(pi));
+    pi.cb = sizeof(pi);
+    if (pPerfInfo && pPerfInfo(&pi, sizeof(pi))) {
+        out->commitGB = (double)pi.CommitTotal * gPageGB;
+        out->commitLimitGB = (double)pi.CommitLimit * gPageGB;
+    } else {
+        const double GB = 1024.0 * 1024.0 * 1024.0;
+        out->commitLimitGB = (double)ms.ullTotalPageFile / GB;
+        out->commitGB = (double)(ms.ullTotalPageFile - ms.ullAvailPageFile) / GB;
+    }
+    PageFiles f;
+    QueryPageFiles(&f);
+    SetPageFileStats(r, f, out);
+}
+
 bool MemQuery(MemReader* r, MemStats* out) {
     MEMORYSTATUSEX ms;
     ms.dwLength = sizeof(ms);
@@ -130,6 +297,7 @@ bool MemQuery(MemReader* r, MemStats* out) {
     const double GB = 1024.0 * 1024.0 * 1024.0;
     out->totalGB = (double)ms.ullTotalPhys / GB;
     out->availGB = (double)ms.ullAvailPhys / GB;
+    QueryCommit(r, ms, out);
 
     bool got = false;
     if (!gNtListsBroken && pNtQuery) {
@@ -202,7 +370,31 @@ static double StepMetric(int step, const MemStats& s) {
     }
 }
 
-double MemClear(const bool ops[STEP_COUNT], DWORD minStepMs, StepCallback cb, void* ctx, MemStats* afterOut) {
+double CommitPercent(const MemStats& m) {
+    return m.valid && m.commitRoomGB > 0 ? m.commitGB / m.commitRoomGB * 100.0 : 0;
+}
+
+bool CommitHigh(const MemStats& m) { return CommitPercent(m) >= COMMIT_HIGH_PCT; }
+
+bool DropPageFileSteps(bool ops[STEP_COUNT]) {
+    bool any = ops[STEP_WS] || ops[STEP_MOD];
+    ops[STEP_WS] = ops[STEP_MOD] = false;
+    return any;
+}
+
+bool StepsRaiseAvailable(const bool ops[STEP_COUNT]) { return ops[STEP_WS] || ops[STEP_MOD]; }
+
+void MemToChannels(const MemStats& m, float v[CH_COUNT]) {
+    v[CH_INUSE] = (float)m.inUseGB;
+    v[CH_STANDBY] = (float)m.standbyGB;
+    v[CH_MODIFIED] = (float)m.modifiedGB;
+    v[CH_COMMIT] = (float)m.commitGB;
+    v[CH_PAGEFILE] = (float)m.pfUsedGB;
+    v[CH_COMMIT_MAX] = (float)m.commitMaxGB;
+    v[CH_PF_MAX] = (float)m.pfMaxGB;
+}
+
+double MemClear(const bool ops[STEP_COUNT], DWORD minStepMs, StepCallback cb, void* ctx, MemStats* afterOut, double* pfDeltaGB) {
     MemReader r;
     MemReaderInit(&r);
     MemStats start, before, after;
@@ -232,6 +424,7 @@ double MemClear(const bool ops[STEP_COUNT], DWORD minStepMs, StepCallback cb, vo
     MemQuery(&r, &after);
     MemReaderFree(&r);
     if (afterOut) *afterOut = after;
+    if (pfDeltaGB) *pfDeltaGB = after.pfUsedGB - start.pfUsedGB;
     double freed = after.freeGB - start.freeGB;
     return freed > 0 ? freed : 0;
 }

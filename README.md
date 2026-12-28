@@ -117,8 +117,19 @@ In `src/version.h`, keep the three numbers and the string in step (e.g. `2`, `0`
 - Opened without administrator rights (needed to clear memory), it asks whether to restart as admin, with a "Don't ask again" option. **Settings › Launch as administrator** sets this to Ask, Always (go straight to the UAC prompt) or Never. Without admin rights it runs in monitoring-only mode, with **Restart as admin** available.
 - **Clear now** runs the selected steps on a background thread; the window shows each step's progress and the taskbar button fills while it runs.
 - **Usage over time** graph: choose a range from 1 minute to 24 hours. While the window is open it updates 10 times a second for smooth movement; **Settings › Smooth graph** turns that off to use less CPU. With the window closed, memory is sampled once a second. Each sample is stored with the time it was taken, so periods when the PC was asleep (or the app wasn't running) show as a "No data" gap.
+- **Page file** button on the graph: adds two lines and extends the scale to your RAM plus the maximum page file size set in Windows. The dashed line marks where RAM ends; the tinted area above it is the page file. The values are listed under the graph and shown when you point at it. Click a name under the graph to hide or show its line.
+  - **Committed**: memory promised to apps, from RAM and page file together. Its limit is RAM plus the maximum page file size.
+  - **Page file**: how much of the page file is in use, out of its maximum size. If Windows manages the size, the maximum is Microsoft's documented one: three times RAM or 4 GB, whichever is larger, up to an eighth of the drive. The result of a clear also shows how much this changed.
+- **When memory is nearly used up** (90% of the Committed limit), a notification names the three apps using the most. Clearing can't fix this, and nothing is closed for you. Automatic clears skip Working sets and Modified page list while it lasts. **Clear now** still runs every step you selected. The warning can be turned off in **Settings › Notifications**.
+- The low-memory trigger sends a notification instead of clearing when only the standby lists would be cleared (for example in SSD-friendly mode), because that can't raise available memory.
 - **Title and taskbar text**: the window title shows live figures, for example `39% used · 38.1 GB free - Clear Memory`. Tick any of Used %, Used GB, Free % and Free GB in **Settings › Title and taskbar text**; with none ticked, only the name is shown. "Free" is the app's *Available* figure. To see the text on the Windows 11 taskbar, set **Settings › Personalization › Taskbar › Taskbar behaviors › Combine taskbar buttons and hide labels** to *Never* or *When taskbar is full*.
 - Settings: timer and low-memory triggers (each on/off independently, with a cooldown), which steps to run (or SSD-friendly mode), process exclusions (type a name, pick from running processes, or browse for a program file), notifications, theme, start with Windows, settings location (AppData or portable), export/import.
+- **Settings › Page file** changes the size of the Windows page file (needs admin rights, and a restart to take effect):
+  - **Managed by Windows** (recommended), or a **Custom size** with a minimum and maximum. Drag the two handles or type a size in MB or GB. A line on the slider shows how much space is available on the drive (free space plus the current page file). The striped part after it can't be chosen.
+  - It warns when a size could cause problems: too small for the memory in use now, more than 90% of the space available, or more than the drive has room for.
+  - Nothing changes until you choose **Apply** and confirm. You can then restart straight away or later.
+  - If you have several page files, or none, it shows what is set and links to the Windows settings instead.
+  - These sizes are a Windows setting, so they aren't part of Export and Import.
 - The close button asks whether to minimize to the notification area or exit, with a "Remember my choice" option. **Settings › Close button** sets this to Ask, Tray or Exit. Esc always hides the window to the tray; the tray menu always has Exit.
 
 ### Start with Windows
@@ -170,8 +181,8 @@ ClearMemoryCLI help
 | Command | What it does |
 |---|---|
 | `clear` | Clear memory once, then exit. Needs `--agree-disclaimer` and admin rights. |
-| `watch` | Clear on a timer and/or when memory runs low, until Ctrl+C. Needs `--agree-disclaimer` and admin rights. |
-| `status` | Show memory usage. |
+| `watch` | Clear on a timer and/or when memory runs low, until Ctrl+C. Follows the same rules as the app when memory is nearly used up or only the standby lists are selected. Needs `--agree-disclaimer` and admin rights. |
+| `status` | Show memory usage, including committed memory and the page file. |
 | `disclaimer` | Show the disclaimer. |
 | `help` (or `--help`, `-h`, `/?`) | Show all commands and options. |
 | `version` (or `--version`) | Show the version number. |
