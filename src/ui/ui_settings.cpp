@@ -77,19 +77,19 @@ float SwitchRow(float y, int tg, bool on, const wchar_t* label, const wchar_t* h
     return h;
 }
 
-void NumberInput(float x, float y, int field, bool disabled) {
+void NumberInput(float x, float y, int field, bool disabled, float width = 112) {
     const ThemeColors& t = u.tc;
-    RectF r = R(x, y, 112, 32);
+    RectF r = R(x, y, width, 32);
     AddHit(r, MakeId(K_NUM, field), 6, disabled, nullptr, true);
     int dec = MakeId(K_NUM_DEC, field), inc = MakeId(K_NUM_INC, field);
     AddHit(R(x, y, 32, 32), dec, 6, disabled, L"Decrease", false);
-    AddHit(R(x + 80, y, 32, 32), inc, 6, disabled, L"Increase", false);
+    AddHit(R(x + width - 32, y, 32, 32), inc, 6, disabled, L"Increase", false);
     if (u.measuring) return;
     DFillRR(r, 6, disabled ? C(t.disabled_bg) : C(t.surface));
     DStroke(r, 6, disabled ? C(t.disabled_border) : C(t.border_strong), u.gfx.Hair());
     int ids[2] = { dec, inc };
     for (int i = 0; i < 2; i++) {
-        RectF b = R(i ? x + 80 : x, y, 32, 32);
+        RectF b = R(i ? x + width - 32 : x, y, 32, 32);
         if (!disabled) {
             float hv = HoverT(ids[i]);
             bool down = u.pressed == ids[i] && u.hover == ids[i];
@@ -101,10 +101,10 @@ void NumberInput(float x, float y, int field, bool disabled) {
     wchar_t v[16];
     bool editing = u.numEditing == field;
     if (editing) lstrcpynW(v, u.numBuf, 16);
-    else Fmt(v, 16, L"%d", NumberValue(field));
-    TextSize ts = DText(v, R(x + 32, y, 48, 32), TS_BODY, disabled ? C(t.disabled_text) : C(t.text), TF_CENTER | TF_VCENTER | TF_TABULAR);
+    else NumberText(field, v, 16);
+    TextSize ts = DText(v, R(x + 32, y, width - 64, 32), TS_BODY, disabled ? C(t.disabled_text) : C(t.text), TF_CENTER | TF_VCENTER | TF_TABULAR);
     if (editing) {
-        float cx = x + 32 + 24 + ts.w / 2 + 1;
+        float cx = x + width / 2 + ts.w / 2 + 1;
         DFill(R(u.gfx.Snap(cx), y + 8, u.gfx.Hair(), 16), C(t.text));
     }
 }
@@ -129,26 +129,191 @@ void Slider(RectF r, int value, bool disabled) {
     u.gfx.FillCircle(cx, cy, 8 - ring, disabled ? C(t.disabled_text) : C(t.accent));
 }
 
-void Radio(RectF r, int idx, bool on, const wchar_t* label, const wchar_t* help) {
+void Radio(RectF r, int id, bool on, const wchar_t* label, const wchar_t* help, bool disabled = false, const wchar_t* badge = nullptr) {
     const ThemeColors& t = u.tc;
-    int id = MakeId(K_STORE, idx);
-    AddHit(r, id, 9, false, nullptr, on);
+    AddHit(r, id, 9, disabled, nullptr, on);
     if (u.measuring) return;
-    float hv = HoverT(id);
+    float hv = disabled ? 0 : HoverT(id);
     RectF dot = R(r.x, r.y + 6 + 1, 18, 18);
     float cx = dot.x + 9, cy = dot.y + 9;
     if (on) {
-        u.gfx.FillCircle(cx, cy, 9, C(t.accent));
-        u.gfx.FillCircle(cx, cy, 4, C(t.on_accent));
+        u.gfx.FillCircle(cx, cy, 9, disabled ? C(t.disabled_text) : C(t.accent));
+        u.gfx.FillCircle(cx, cy, 4, disabled ? C(t.surface) : C(t.on_accent));
     } else {
-        u.gfx.FillCircle(cx, cy, 9, C(t.border_strong));
+        u.gfx.FillCircle(cx, cy, 9, disabled ? C(t.disabled_border) : C(t.border_strong));
         u.gfx.FillCircle(cx, cy, 8, Lerp(C(t.surface), C(t.surface_2), hv));
     }
-    DText(label, R(r.x + 28, r.y + 6, r.w - 28, 20), TS_BODY, C(t.text), TF_ELLIPSIS);
-    DText(help, R(r.x + 28, r.y + 26, r.w - 28, 16), TS_CAPTION, C(t.text_3), TF_ELLIPSIS);
+    TextSize ls = DText(label, R(r.x + 28, r.y + 6, r.w - 28, 20), TS_BODY, disabled ? C(t.disabled_text) : C(t.text), TF_ELLIPSIS);
+    if (badge) {
+        float bw = ceilf(u.gfx.Measure(badge, TS_CAPTION).w) + 16;
+        RectF br = R(r.x + 28 + ceilf(ls.w) + 8, r.y + 7, bw, 18);
+        if (br.r() <= r.r()) {
+            DFillRR(br, 9, disabled ? C(t.disabled_bg) : C(t.accent_soft));
+            DText(badge, br, TS_CAPTION, disabled ? C(t.disabled_text) : C(t.accent_text), TF_CENTER | TF_VCENTER);
+        }
+    }
+    DText(help, R(r.x + 28, r.y + 26, r.w - 28, 16), TS_CAPTION, disabled ? C(t.disabled_text) : C(t.text_3), TF_ELLIPSIS);
 }
 
 bool IsRunningNow(const wchar_t* name) { return StrListHas(&u.running, name); }
+
+// Minimum and maximum on one slider. Small sizes get more of the length. A line marks where the
+// drive's free space ends; the striped part after it can't be chosen.
+void SizeSlider(RectF r, bool disabled) {
+    const ThemeColors& t = u.tc;
+    AddHit(r, MakeId(K_PF_TRACK), 6, disabled, nullptr, false);
+    float cx[2], cy = r.y + r.h / 2;
+    float lx = u.gfx.Snap(r.x + 9 + PfPosition(PfLimitMB()) * (r.w - 18));
+    bool blocked = PfLimitMB() < PfTopMB();
+    if (blocked) AddHit(R(lx, r.y, r.r() - lx, r.h), MakeId(K_PF_TRACK, 1), 6, disabled, L"Already used by other files", false);
+    for (int i = 0; i < 2; i++) {
+        cx[i] = r.x + 9 + PfPosition(u.pf.mb[i]) * (r.w - 18);
+        AddHit(R(cx[i] - 10, cy - 10, 20, 20), MakeId(K_PF_HANDLE, i), 10, disabled, i ? L"Maximum" : L"Minimum", true);
+    }
+    if (u.measuring) return;
+    DFillRR(R(r.x, cy - 2, (blocked ? lx : r.r()) - r.x, 4), 2, disabled ? C(t.disabled_border) : C(t.track));
+    if (blocked) {
+        RectF z = R(lx, cy - 6, r.r() - lx, 12);
+        Color stripe = disabled ? C(t.disabled_border) : C(t.border_strong);
+        u.gfx.PushClip(z);
+        u.gfx.Fill(z, C(t.surface_2));
+        for (float x = z.x - 12; x < z.r(); x += 6) u.gfx.Line(x, z.b(), x + 12, z.y, stripe, 1);
+        u.gfx.PopClip();
+        u.gfx.StrokeRR(z, 0, stripe, u.gfx.Hair());
+    }
+    if (!disabled) DFillRR(R(cx[0], cy - 2, cx[1] - cx[0], 4), 2, C(t.accent));
+    if (blocked) u.gfx.Fill(R(lx - 1, cy - 12, 2, 24), disabled ? C(t.disabled_text) : C(t.text));
+    for (int i = 0; i < 2; i++) {
+        int id = MakeId(K_PF_HANDLE, i);
+        float ring = 4;
+        if (!disabled) ring = u.pressed == id ? 5 : 4 - HoverT(id);
+        u.gfx.FillCircle(cx[i], cy, 9, disabled ? C(t.disabled_border) : C(t.control_border));
+        u.gfx.FillCircle(cx[i], cy, 8, C(t.surface));
+        u.gfx.FillCircle(cx[i], cy, 8 - ring, disabled ? C(t.disabled_text) : C(t.accent));
+    }
+}
+
+// A label and help with a button on the right. Returns the row height.
+float ButtonRow(float y, const wchar_t* label, const wchar_t* help, int id, const wchar_t* button, int icon) {
+    float bw = ButtonWidth(button, icon, true, false);
+    float w = X1 - X0 - 16 - 12 - bw - 12;
+    float bh = LabelBlock(0, 0, w, label, help, false, true);
+    float h = bh + 20 < 52 ? 52 : bh + 20;
+    LabelBlock(X0 + 16, y + (h - bh) / 2, w, label, help, false, false);
+    Button(R(X1 - 12 - bw, u.gfx.Snap(y + (h - 28) / 2), bw, 28), id, button, icon, BTN_SECONDARY, true, false, nullptr);
+    return h;
+}
+
+float PageFileGroup(float y) {
+    const ThemeColors& t = u.tc;
+    PageFileEdit& p = u.pf;
+    const PageFileSetup& now = p.now;
+    float cw = X1 - X0;
+    wchar_t text[256], a[32], b[32], c[32];
+    wchar_t drive = (wchar_t)(L'A' + now.drive);
+
+    if (now.count != 1) {
+        // Only a single page file is changed here.
+        if (now.count == 0) {
+            y += ButtonRow(y, L"No page file", L"Windows isn\x2019t set up to use one. To add one: Advanced \x203A Virtual memory \x203A Change.",
+                           MakeId(K_PF_WINDOWS), L"Windows settings", IC_EXTERNAL);
+        } else {
+            wchar_t all[160], label[48];
+            PageFileDescribeAll(all, 160);
+            Fmt(label, 48, L"%d page files", now.count);
+            Fmt(text, 256, L"%s. To change them: Advanced \x203A Virtual memory \x203A Change.", all);
+            y += ButtonRow(y, label, text, MakeId(K_PF_WINDOWS), L"Windows settings", IC_EXTERNAL);
+        }
+        return y;
+    }
+
+    bool dis = !g.elevated;
+    {   // Where it is and how big it is now
+        FormatGB(now.sizeGB, a, 32);
+        FormatGB(now.usedGB, b, 32);
+        FormatGB(now.freeGB, c, 32);
+        wchar_t label[48];
+        Fmt(label, 48, L"Page file on %c:", drive);
+        Fmt(text, 256, L"Now %s, with %s in use. %s free on %c:", a, b, c, drive);
+        float bh = LabelBlock(0, 0, cw - 28, label, text, false, true);
+        LabelBlock(X0 + 16, y + 10, cw - 28, label, text, false, false);
+        y += bh + 20;
+    }
+    if (dis) {
+        Separator(y);
+        y += ButtonRow(y, L"Needs administrator rights", L"You can see the size here, but not change it.", MakeId(K_ELEVATE), L"Restart as admin", -1);
+    }
+    Separator(y);
+    y += 6;
+    FormatGB(now.managedMaxGB, a, 32);
+    Fmt(text, 256, L"Grows when needed, up to about %s", a);
+    Radio(R(X0 + 16, y, cw - 28, 48), MakeId(K_PF_MODE, 0), !p.custom, L"Managed by Windows", text, dis, L"Recommended");
+    y += 48;
+    Radio(R(X0 + 16, y, cw - 28, 48), MakeId(K_PF_MODE, 1), p.custom, L"Custom size", L"You choose the minimum and maximum", dis);
+    y += 48 + 6;
+
+    if (p.custom) {
+        float x = X0 + 44, w = X1 - 12 - x;
+        static const wchar_t* const units[2] = { L"MB", L"GB" };
+        float sw = SegWidth(units, 2, false);
+        DText(L"Size", R(x, y, w - sw - 8, 32), TS_BODY, dis ? C(t.disabled_text) : C(t.text), TF_VCENTER);
+        Segmented(R(X1 - 12 - sw, y, sw, 32), K_PF_UNIT, units, 2, p.inMB ? 0 : 1, false, dis);
+        y += 32 + 8;
+        Color dim = dis ? C(t.disabled_text) : C(t.text_3);
+        if (PfLimitMB() < PfTopMB()) {   // names the line on the slider, centred over it where it fits
+            FormatMB(PfLimitMB(), a, 32);
+            Fmt(text, 256, L"%s available", a);
+            float tw = ceilf(u.gfx.Measure(text, TS_CAPTION).w) + 2;
+            float lx = x + 9 + PfPosition(PfLimitMB()) * (w - 18) - tw / 2;
+            if (lx > x + w - tw) lx = x + w - tw;
+            if (lx < x) lx = x;
+            DText(text, R(lx, y, tw + 2, 16), TS_CAPTION, dis ? C(t.disabled_text) : C(t.text_2), 0);
+            y += 16 + 2;
+        }
+        SizeSlider(R(x, y, w, 24), dis);
+        y += 24;
+        FormatMB(PfTopMB(), a, 32);
+        DText(L"256 MB", R(x, y, w / 2, 16), TS_CAPTION, dim, 0);
+        Fmt(text, 256, L"%s (all of %c:)", a, drive);
+        DText(text, R(x + w / 2, y, w / 2, 16), TS_CAPTION, dim, TF_RIGHT);
+        y += 16 + 10;
+        float nw = floorf((w - 12) / 2);
+        for (int i = 0; i < 2; i++) {
+            float nx = x + i * (w - nw);
+            DText(i ? L"Maximum" : L"Minimum", R(nx, y, nw, 16), TS_CAPTION, dis ? C(t.disabled_text) : C(t.text_2), 0);
+            NumberInput(nx, y + 18, i ? NUM_PF_MAX : NUM_PF_MIN, dis, nw);
+        }
+        y += 18 + 32 + 12;
+    }
+
+    if (!dis) {
+        PageFileWarning warn[MAX_PF_WARNINGS];
+        int n = p.custom || PfDirty() ? PfWarnings(warn) : 0;
+        for (int i = 0; i < n; i++) {
+            float w = cw - 16 - 12 - 24;
+            float hh = u.gfx.Measure(warn[i].text, TS_CAPTION, w, TF_WRAP).h;
+            float h = hh + 16;
+            if (warn[i].strong) DFill(R(X0 + 1, y, cw - 2, h), C(t.warning_soft));
+            DIcon(warn[i].strong ? IC_WARNING : IC_INFO, X0 + 16, y + 8, 16, warn[i].strong ? C(t.warning_icon) : C(t.text_3));
+            DText(warn[i].text, R(X0 + 40, y + 8, w, hh + 2), TS_CAPTION, warn[i].strong ? C(t.warning) : C(t.text_2), TF_WRAP);
+            y += h;
+        }
+        Separator(y);
+        if (!PfDirty() && now.restartPending) {
+            y += ButtonRow(y, L"Restart needed", L"The new size takes effect after a restart.", MakeId(K_PF_RESTART), L"Restart\x2026", -1);
+        } else {
+            float aw = ButtonWidth(L"Apply\x2026", -1, false, false), uw = ButtonWidth(L"Undo", -1, false, false);
+            const wchar_t* note = L"Takes effect after a restart.";
+            float w = cw - 16 - 12 - aw - 8 - uw - 12;
+            float hh = u.gfx.Measure(note, TS_CAPTION, w, TF_WRAP).h;
+            DText(note, R(X0 + 16, y + (52 - hh) / 2, w, hh + 2), TS_CAPTION, C(t.text_3), TF_WRAP);
+            Button(R(X1 - 12 - aw - 8 - uw, y + 10, uw, 32), MakeId(K_PF_UNDO), L"Undo", -1, BTN_SECONDARY, false, !PfDirty(), nullptr);
+            Button(R(X1 - 12 - aw, y + 10, aw, 32), MakeId(K_PF_APPLY), L"Apply\x2026", -1, BTN_PRIMARY, false, !PfCanApply(), nullptr);
+            y += 52;
+        }
+    }
+    return y;
+}
 
 } // namespace
 
@@ -216,9 +381,9 @@ float SettingsLayout(float width, bool draw) {
         float ry = y + 10;
         DText(L"Settings location", R(X0 + 16, ry, cw - 28, 20), TS_BODY, C(t.text), 0);
         ry += 22;
-        Radio(R(X0 + 16, ry, cw - 28, 48), 0, !s.portable, L"AppData (default)", L"%APPDATA%\\Clear Memory\\settings.ini");
+        Radio(R(X0 + 16, ry, cw - 28, 48), MakeId(K_STORE, 0), !s.portable, L"AppData (default)", L"%APPDATA%\\Clear Memory\\settings.ini");
         ry += 50;
-        Radio(R(X0 + 16, ry, cw - 28, 48), 1, s.portable, L"Portable", L"settings.ini next to ClearMemory.exe");
+        Radio(R(X0 + 16, ry, cw - 28, 48), MakeId(K_STORE, 1), s.portable, L"Portable", L"settings.ini next to ClearMemory.exe");
         ry += 48;
         y = ry + 10;
     }
@@ -256,7 +421,9 @@ float SettingsLayout(float width, bool draw) {
     y += 0;
     {
         Separator(y);
-        y += SwitchRow(y, TG_THR, s.thrOn, L"Clear when memory runs low", L"Starts a clear when available memory drops below the threshold.", true, false);
+        y += SwitchRow(y, TG_THR, s.thrOn, L"Clear when memory runs low",
+                       LowMemoryOnlyAlerts() ? L"Notifies you instead of clearing. The steps you\x2019ve chosen only clear the standby lists, which can\x2019t raise available memory."
+                                             : L"Starts a clear when available memory drops below the threshold.", true, false);
     }
     {   // Threshold slider
         bool dis = !s.thrOn;
@@ -265,7 +432,8 @@ float SettingsLayout(float width, bool draw) {
         wchar_t val[16], help[128], gb[32];
         Fmt(val, 16, L"%d%%", s.thr);
         FormatGB(g.mem.totalGB * s.thr / 100.0, gb, 32);
-        Fmt(help, 128, L"A clear starts when less than %s is available.", gb);
+        Fmt(help, 128, LowMemoryOnlyAlerts() ? L"You\x2019re notified when less than %s is available."
+                                             : L"A clear starts when less than %s is available.", gb);
         DText(L"Available memory below", R(x, ry, w - 48, 20), TS_BODY, dis ? C(t.disabled_text) : C(t.text), 0);
         DText(val, R(x, ry, w, 20), TS_BODY_STRONG, dis ? C(t.disabled_text) : C(t.text), TF_RIGHT | TF_TABULAR);
         ry += 24;
@@ -406,6 +574,14 @@ float SettingsLayout(float width, bool draw) {
     BeginGroup(y, false);
     y += SwitchRow(y, TG_NCLEAR, s.notifyClear, L"After each clear", L"Shows how much memory was freed.", true, false);
     y += SwitchRow(y, TG_NSKIP, s.notifySkip, L"When a clear is skipped", L"Names the excluded process that blocked it.", false, false);
+    y += SwitchRow(y, TG_NCOMMIT, s.notifyCommit, L"When memory is nearly used up",
+                   L"At 90% of the committed memory limit (RAM plus maximum page file). Names the apps using the most, as clearing can\x2019t fix this.", false, false);
+    y = EndGroup(y);
+
+    // ---- Page file
+    y = GroupTitle(y, L"Page file", false);
+    BeginGroup(y, false);
+    y = PageFileGroup(y);
     y = EndGroup(y);
 
     // ---- About
@@ -458,6 +634,7 @@ void DrawSettings(RectF body) {
     u.viewTop = body.y + 44;
     u.viewH = u.H - u.viewTop;
 
+    PfRefresh(false);
     // Measure, then clamp the scroll position.
     u.contentH = SettingsLayout(u.W, false);
     if (u.scrollAnchor == 1) { u.scroll = gAnchorAuto; u.scrollAnchor = 0; }
@@ -604,7 +781,8 @@ void DrawDialog(RectF body) {
     u.gfx.Fill(body, Alpha(C(t.scrim), scrimK));
     AddHit(body, MakeId(K_DLG_SCRIM), 0, false, nullptr, false);
 
-    const wchar_t *title, *text, *check, *primary, *secondary;
+    const wchar_t *title, *text, *check = nullptr, *primary, *secondary;
+    static wchar_t msg[700];
     int icon;
     Color iconColor;
     if (u.dialog == DLG_ELEVATE) {
@@ -615,6 +793,34 @@ void DrawDialog(RectF body) {
         secondary = L"Not now";
         icon = IC_SHIELD;
         iconColor = C(t.warning_icon);
+    } else if (u.dialog == DLG_PF_APPLY) {
+        const PageFileEdit& p = u.pf;
+        wchar_t from[64], to[64];
+        PfDescribe(p.now.custom, p.now.minMB, p.now.maxMB, from, 64);
+        PfDescribe(p.custom, p.mb[0], p.mb[1], to, 64);
+        Fmt(msg, 700, L"Now: %s\nNew: %s\n\nThis changes the page file on %c: and takes effect after a restart.", from, to, L'A' + p.now.drive);
+        PageFileWarning w[MAX_PF_WARNINGS];
+        int n = PfWarnings(w);
+        icon = IC_INFO;
+        iconColor = C(t.accent);
+        for (int i = 0; i < n; i++) {
+            if (!w[i].strong) continue;
+            int len = lstrlenW(msg);
+            Fmt(msg + len, 700 - len, L"\n\n%s", w[i].text);
+            icon = IC_WARNING;
+            iconColor = C(t.warning_icon);
+        }
+        title = L"Change the page file size?";
+        text = msg;
+        primary = L"Apply";
+        secondary = L"Cancel";
+    } else if (u.dialog == DLG_PF_RESTART) {
+        title = L"Restart to use the new size";
+        text = L"Until then, Windows keeps using the old one. Save your work before restarting.";
+        primary = L"Restart now";
+        secondary = L"Later";
+        icon = IC_INFO;
+        iconColor = C(t.accent);
     } else {
         title = L"Close Clear Memory?";
         text = L"Keep it running in the notification area so automatic clearing continues, or exit completely.";
@@ -630,7 +836,7 @@ void DrawDialog(RectF body) {
     float textW = inner - 20 - 12;
     float th = u.gfx.Measure(title, TS_SUBTITLE, textW, TF_WRAP).h;
     float bh = u.gfx.Measure(text, TS_BODY, textW, TF_WRAP).h;
-    float sh = 16 + th + 6 + bh + 16 + 24 + 16 + 1 + 12 + 28 + 12;
+    float sh = 16 + th + 6 + bh + 16 + (check ? 24 + 16 : 0) + 1 + 12 + 28 + 12;
     float sx = u.gfx.Snap((u.W - sw) / 2), sy = u.gfx.Snap(body.y + (body.h - sh) / 2 + 8 * (1 - k));
     RectF sheet = R(sx, sy, sw, sh);
 
@@ -648,8 +854,7 @@ void DrawDialog(RectF body) {
     u.gfx.Text(text, R(tx, y, textW, bh + 2), TS_BODY, C(t.text_2), TF_WRAP);
     y += bh + 16;
 
-    // Checkbox
-    {
+    if (check) {
         Checkbox(tx, y, MakeId(K_DLG_CHECK), check, u.dialogCheck);
         y += 24 + 16;
     }

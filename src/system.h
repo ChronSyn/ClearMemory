@@ -6,6 +6,9 @@
 void ListRunningProcesses(StrList* out);         // unique exe names
 // Counts excluded processes that are running; copies the first one's name into first.
 int  FindRunningExclusions(const wchar_t (*names)[EX_NAME_LEN], int count, wchar_t* first, int cap);
+// Names of the apps with the most committed memory, processes of the same name added together:
+// "chrome.exe 12.1 GB, game.exe 9.0 GB, ...". Empty if nothing could be read.
+void DescribeTopCommit(int count, wchar_t* out, int cap);
 bool IsProcessElevated();
 void ReadOsVersion(DWORD* major, DWORD* minor, DWORD* build);
 bool ReadAppsUseLightTheme();                     // false when missing (Windows 7/8)

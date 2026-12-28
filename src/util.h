@@ -5,6 +5,8 @@
 void Fmt(wchar_t* out, int cap, const wchar_t* fmt, ...);
 bool StrIEq(const wchar_t* a, const wchar_t* b);
 bool StrIContains(const wchar_t* hay, const wchar_t* needle);
+// ", page file +1.2 GB" style change. Empty when it's under 50 MB either way.
+void FormatPageFileChange(double gb, const wchar_t* prefix, wchar_t* out, int cap);
 void GetExeDir(wchar_t* out, int cap);
 void GetExePath(wchar_t* out, int cap);
 

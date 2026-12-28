@@ -41,6 +41,59 @@ int FindRunningExclusions(const wchar_t (*names)[EX_NAME_LEN], int count, wchar_
     return n;
 }
 
+void DescribeTopCommit(int count, wchar_t* out, int cap) {
+    out[0] = 0;
+    // PROCESS_MEMORY_COUNTERS; PagefileUsage is the process's committed memory.
+    struct Counters { DWORD cb, faults; SIZE_T peakWs, ws, qpp, qp, qpnp, qnp, commit, peakCommit; };
+    typedef BOOL (WINAPI *PFN_GetProcessMemoryInfo)(HANDLE, Counters*, DWORD);
+    PFN_GetProcessMemoryInfo info = (PFN_GetProcessMemoryInfo)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32GetProcessMemoryInfo");
+    HANDLE snap = info ? CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) : INVALID_HANDLE_VALUE;
+    if (snap == INVALID_HANDLE_VALUE) return;
+    struct AppUse { wchar_t name[EX_NAME_LEN]; double gb; };
+    const int MAX_APPS = 512;
+    AppUse* apps = (AppUse*)calloc(MAX_APPS, sizeof(AppUse));
+    int n = 0;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    if (apps && Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == 0 || pe.th32ProcessID == 4) continue;
+            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!p) continue;
+            Counters c;
+            ZeroMemory(&c, sizeof(c));
+            c.cb = sizeof(c);
+            BOOL ok = info(p, &c, sizeof(c));
+            CloseHandle(p);
+            if (!ok) continue;
+            wchar_t name[EX_NAME_LEN];
+            lstrcpynW(name, pe.szExeFile, EX_NAME_LEN);
+            int i = 0;
+            while (i < n && !StrIEq(apps[i].name, name)) i++;
+            if (i == n) {
+                if (n == MAX_APPS) continue;
+                lstrcpynW(apps[n++].name, name, EX_NAME_LEN);
+            }
+            apps[i].gb += (double)c.commit / (1024.0 * 1024.0 * 1024.0);
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    int len = 0;
+    for (int k = 0; k < count && k < n; k++) {
+        int best = -1;
+        for (int i = 0; i < n; i++) if (apps[i].gb > 0 && (best < 0 || apps[i].gb > apps[best].gb)) best = i;
+        if (best < 0) break;
+        wchar_t gb[32], item[64];
+        FormatGB(apps[best].gb, gb, 32);
+        Fmt(item, 64, L"%s%.28s %s", k ? L", " : L"", apps[best].name, gb);
+        if (len + lstrlenW(item) >= cap) break;
+        lstrcpynW(out + len, item, cap - len);
+        len = lstrlenW(out);
+        apps[best].gb = 0;
+    }
+    free(apps);
+}
+
 bool IsProcessElevated() {
     HANDLE token;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;

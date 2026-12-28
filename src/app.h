@@ -63,7 +63,7 @@ struct StepInfo {
 };
 
 struct StepMsg { int step; StepInfo info; };
-struct DoneMsg { double freedGB; double inUsePct; };
+struct DoneMsg { double freedGB; double inUsePct; double pfDeltaGB; };
 
 struct ClearingState {
     bool active;
@@ -75,6 +75,7 @@ struct ClearingState {
 struct LastResult {
     ResultType type;
     double freedGB;
+    double pfDeltaGB;        // page file use after the clear minus before it
     ULONGLONG tick;          // GetTickCount64 when it happened
     ClearSource src;
     wchar_t proc[64];        // first blocking process (skipped)
@@ -92,25 +93,38 @@ struct MemStats {
     double standbyGB;
     double standbyP0GB;  // priority 0 (or reserve standby when only PDH is available)
     double freeGB;       // free + zero
+    double commitGB;      // memory Windows has promised to apps (commit charge)
+    double commitLimitGB; // the most it can promise at the page files' current size
+    double commitRoomGB;  // the most it can promise once the page files have grown as far as they can
+    double commitMaxGB;   // RAM + the maximum page file size
+    double pfUsedGB;      // in use across all page files
+    double pfSizeGB;      // current size of all page files; 0 when there are none
+    double pfMaxGB;       // maximum size of all page files, as set in Windows
     bool valid;
 };
+
+// Committed memory at or above this share of its limit counts as nearly used up. Clearing can't lower
+// it, so the user is warned and automatic clears skip the steps that write to the page file.
+enum { COMMIT_HIGH_PCT = 90, COMMIT_OK_PCT = 85 };
 
 // ---------------------------------------------------------------- history
 // One sample a second for the last hour, plus one-minute averages for the last 24 hours.
 enum { HISTORY_LEN = 3600, MINUTE_LEN = 1440, MAX_MARKS = 256, GRAPH_RANGES = 7 };
 struct ClearMark { ULONGLONG tick; float freedGB; };
+// What each sample holds, in GB. The first CH_LINES are lines on the graph.
+enum Channel { CH_INUSE, CH_STANDBY, CH_MODIFIED, CH_COMMIT, CH_PAGEFILE, CH_LINES, CH_COMMIT_MAX = CH_LINES, CH_PF_MAX, CH_COUNT };
 struct History {
     // Times are GetTickCount64 values, which keep counting while the PC sleeps,
     // so the graph can place samples correctly and show gaps where none were taken.
-    float u[HISTORY_LEN], s[HISTORY_LEN], m[HISTORY_LEN];
+    float v[HISTORY_LEN][CH_COUNT];
     ULONGLONG tk[HISTORY_LEN];   // when each sample was taken
     ULONGLONG count;             // samples taken so far; newest is count-1
     ULONGLONG lastTick;          // time of the newest sample
-    float mu[MINUTE_LEN], ms[MINUTE_LEN], mm[MINUTE_LEN];
+    float mv[MINUTE_LEN][CH_COUNT];
     ULONGLONG mtk[MINUTE_LEN];   // time of the last sample in each minute average
     ULONGLONG minuteCount;       // minute averages so far; newest is minuteCount-1
     ULONGLONG lastMinuteTick;    // time of the last sample in the newest minute
-    double accU, accS, accM;     // the minute being collected
+    double acc[CH_COUNT];        // the minute being collected
     int accN;
     ClearMark marks[MAX_MARKS];
     int markCount;
@@ -138,9 +152,12 @@ struct Settings {
     bool ssdFriendly;       // skip the steps that lead to pagefile writes (working sets, modified list)
     bool notifyClear;
     bool notifySkip;
+    bool notifyCommit;      // warn when committed memory nears its limit
     bool paused;
     int range;              // graph range 0..GRAPH_RANGES-1 (1m, 5m, 15m, 1h, 6h, 12h, 24h)
     bool smoothGraph;       // sample and redraw the graph 10 times a second while the window is open
+    bool pageFile;          // graph: show the page file and committed memory
+    bool lines[CH_LINES];   // graph: which lines are shown (Channel)
     bool title[TITLE_STATS]; // TitleStat: figures shown in the window title
     int elevateMode;        // ElevateMode: launching without admin rights
     int closeAction;        // CloseAction: the window's close button
@@ -171,6 +188,9 @@ struct App {
 
     ULONGLONG nextTimerDue;     // tick when the timer trigger fires
     ULONGLONG lastAutoAt;       // tick of the last low-memory clear (or skip)
+    int commitHighFor;          // samples in a row at or above COMMIT_HIGH_PCT
+    bool commitWarned;          // warned; reset once below COMMIT_OK_PCT
+    bool lowMemWarned;          // told that clearing can't raise Available; reset once it recovers
     bool adminNoticeShown;
     bool askElevateOnShow;  // show the "restart as administrator?" question when the window opens
     bool agreed;            // disclaimer accepted this session; nothing is cleared until it is
@@ -198,6 +218,7 @@ void OnDisclaimerAccepted();
 void ApplyTheme();          // recompute effective theme and refresh UI + tray
 void OnSettingChanged();    // persists settings and refreshes dependent state
 bool AnyOpEnabled();
+bool LowMemoryOnlyAlerts();  // the selected steps can't raise Available, so the low-memory trigger notifies instead
 int  RunningExclusions(wchar_t* first, int cap);  // returns count of excluded processes running
 ULONGLONG TimerIntervalMs();
 

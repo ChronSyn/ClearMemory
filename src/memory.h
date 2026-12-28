@@ -20,6 +20,8 @@ struct MemReader {
     bool pdhTried;
     bool pdhOk;
     bool primed;
+    ULONGLONG pfSetAt;  // when the page file settings were last read
+    double pfSet[26];   // maximum size set for each drive A-Z, in GB; 0 = none
 };
 void MemReaderInit(MemReader* r);
 void MemReaderFree(MemReader* r);
@@ -35,4 +37,25 @@ void DescribeStatus(long status, wchar_t* out, int cap);
 // minStepMs keeps each step on screen for the UI (0 for none).
 // Returns the memory freed (increase in free memory) in GB; fills *after when given.
 typedef void (*StepCallback)(void* ctx, int step, const StepInfo* info);
-double MemClear(const bool ops[STEP_COUNT], DWORD minStepMs, StepCallback cb, void* ctx, MemStats* after);
+// *pfDeltaGB, when given, is the change in page file use over the whole clear.
+double MemClear(const bool ops[STEP_COUNT], DWORD minStepMs, StepCallback cb, void* ctx, MemStats* after, double* pfDeltaGB);
+
+// Page files. Sizes are in GB, one slot per drive A-Z.
+struct PageFiles { double size[26]; double usedGB; };
+void QueryPageFiles(PageFiles* f);                       // as they are now
+// One entry of the PagingFiles setting in Windows: "C:\pagefile.sys <min MB> <max MB>". "0 0" or no
+// numbers means Windows manages the size (minMB and maxMB are 0), and "?:" that it also picks the
+// drive (drive is -1).
+struct PageFileEntry { wchar_t path[MAX_PATH]; int drive; double minMB, maxMB; };
+int    ReadPageFileEntries(PageFileEntry* out, int cap);
+int    SystemDriveIndex();
+bool   DriveSpace(int drive, double* totalGB, double* freeGB);
+double ManagedMaxGB(int drive, double ramGB);
+
+double CommitPercent(const MemStats& m);      // committed memory as a share of the most Windows can promise
+bool   CommitHigh(const MemStats& m);         // at or above COMMIT_HIGH_PCT
+// Turns off the steps that lead to page file writes. Returns true if any were on.
+bool   DropPageFileSteps(bool ops[STEP_COUNT]);
+// Whether the steps can raise Available memory. Standby memory already counts as available.
+bool   StepsRaiseAvailable(const bool ops[STEP_COUNT]);
+void   MemToChannels(const MemStats& m, float v[CH_COUNT]);

@@ -238,6 +238,8 @@ bool Gfx::InitFactories() {
         factory->CreateStrokeStyle(&p, d, 2, &dashStandby);
         float d2[2] = { 1.0f, 1.0f };
         factory->CreateStrokeStyle(&p, d2, 2, &dash2);
+        float d3[4] = { 5.0f, 1.5f, 1.0f, 1.5f };
+        factory->CreateStrokeStyle(&p, d3, 4, &dashPage);
     }
     {
         D2D1_STROKE_STYLE_PROPERTIES p = { D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
@@ -287,6 +289,7 @@ void Gfx::Shutdown() {
     SafeRelease(dashStandby);
     SafeRelease(dotModified);
     SafeRelease(dash2);
+    SafeRelease(dashPage);
     SafeRelease(tnum);
     for (int i = 0; i < TS_COUNT; i++) { SafeRelease(ellipsis[i]); SafeRelease(fmt[i]); }
     SafeRelease(dw);

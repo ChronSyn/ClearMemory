@@ -23,6 +23,15 @@ void FormatGB(double gb, wchar_t* out, int cap) {
     else Fmt(out, cap, L"%.1f GB", gb);
 }
 
+void FormatPageFileChange(double gb, const wchar_t* prefix, wchar_t* out, int cap) {
+    out[0] = 0;
+    double a = gb < 0 ? -gb : gb;
+    if (a < 50.0 / 1024.0) return;
+    wchar_t v[32];
+    FormatGB(a, v, 32);
+    Fmt(out, cap, L"%s%c%s", prefix, gb < 0 ? L'\x2212' : L'+', v);
+}
+
 void FormatClock(ULONGLONG msFromNow, wchar_t* out, int cap, bool seconds) {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
